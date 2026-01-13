@@ -1,0 +1,322 @@
+"""
+Spherical wavefront curvature and quadratic phase utilities.
+
+This module provides helpers for working with spherical-like wavefronts
+parameterised by a curvature 1/R [1/m]:
+
+    Q(x, y) = exp(i π curv (x² + y²) / λ),
+
+as well as ABCD-based curvature propagation and simple sampling metrics.
+
+All functions assume separable, rectilinear grids (equal spacing per axis,
+but dx and dy may differ). Coordinates are handled via coords.unpack_*.
+"""
+
+from __future__ import annotations
+
+import jax.numpy as np
+from jax import Array
+
+import dLux.utils as dlu
+from coords import unpack_coords, unpack_size, unpack_scale
+
+
+# ---------------------------------------------------------------------
+# r² helpers (single source of truth)
+# ---------------------------------------------------------------------
+
+
+def r2_coords(coords: Array | tuple) -> Array:
+    """
+    Return r² = x² + y² on a separable grid.
+
+    Parameters
+    ----------
+    coords : Array or (x, y)
+        1D Array → x = y = coords
+        (x, y)   → explicit per-axis coordinates
+
+    Returns
+    -------
+    Array
+        r² grid with shape (Ny, Nx) in (y, x) ordering.
+    """
+    x, y = unpack_coords(coords)
+    return (y**2)[:, None] + (x**2)[None, :]
+
+
+def r2_from_N_d(
+    N: int | tuple[int, int],
+    d: float | tuple,
+) -> Array:
+    """
+    Build r² = x² + y² from grid size and sampling.
+
+    This is a convenience wrapper around r2_coords that constructs
+    x, y via dLux.utils.nd_coords for consistent centering.
+
+    Parameters
+    ----------
+    N : int or (Nx, Ny)
+        Grid size.
+    d : float or (dx, dy)
+        Sampling [m]. Integers are also accepted and cast to float.
+
+    Returns
+    -------
+    Array
+        r² grid with shape (Ny, Nx).
+    """
+    Nx, Ny = unpack_size(N)
+    dx, dy = unpack_scale(d)
+
+    x = dlu.nd_coords(Nx, dx)
+    y = dlu.nd_coords(Ny, dy)
+    return r2_coords((x, y))
+
+
+# ---------------------------------------------------------------------
+# Quadratic phase and curvature conversions
+# ---------------------------------------------------------------------
+
+
+def quad_phase(
+    coords: Array | tuple,
+    lam: float,
+    curv: float | Array,
+) -> Array:
+    """
+    Spherical-like quadratic phase:
+
+        Q(x, y) = exp(i π curv (x² + y²) / λ),
+
+    where curv = 1/R is the wavefront curvature [1/m].
+
+    Parameters
+    ----------
+    coords : Array or (x, y)
+        Coordinate specification for the grid.
+    lam : float
+        Wavelength [m].
+    curv : float or Array
+        Wavefront curvature 1/R [1/m].
+
+    Returns
+    -------
+    Array
+        Complex phase factor Q with shape (Ny, Nx).
+    """
+    r2 = r2_coords(coords)
+    return np.exp(1j * np.pi * curv * r2 / lam)
+
+
+def apply_curv(
+    u: Array,
+    coords: Array | tuple,
+    lam: float,
+    curv: float | Array,
+) -> Array:
+    """
+    Apply a spherical-like quadratic phase of curvature 1/R.
+
+    Parameters
+    ----------
+    u : Array
+        Input field, shape (Ny, Nx).
+    coords : Array or (x, y)
+        Coordinate specification for the grid.
+    lam : float
+        Wavelength [m].
+    curv : float or Array
+        Wavefront curvature 1/R [1/m].
+
+    Returns
+    -------
+    Array
+        Physical field U = Q(curv) * u.
+    """
+    return u * quad_phase(coords, lam, curv)
+
+
+def remove_curv(
+    u: Array,
+    coords: Array | tuple,
+    lam: float,
+    curv: float | Array,
+) -> Array:
+    """
+    Remove a spherical-like quadratic phase of curvature 1/R.
+
+    Parameters
+    ----------
+    u : Array
+        Input field, shape (Ny, Nx).
+    coords : Array or (x, y)
+        Coordinate specification for the grid.
+    lam : float
+        Wavelength [m].
+    curv : float or Array
+        Wavefront curvature 1/R [1/m].
+
+    Returns
+    -------
+    Array
+        Residual field u_res = Q(curv)^* * u.
+    """
+    return u * quad_phase(coords, lam, curv).conj()
+
+
+def curv_from_R(R: float | Array) -> Array:
+    """
+    Curvature 1/R [1/m] from radius of curvature R [m].
+
+    For R = ∞, returns 0 (collimated). Implemented with np.where for
+    JAX-compatibility.
+
+    Parameters
+    ----------
+    R : float or Array
+        Radius of curvature [m].
+
+    Returns
+    -------
+    Array
+        Curvature 1/R [1/m].
+    """
+    R_arr = np.asarray(R)
+    return np.where(np.isinf(R_arr), 0.0, 1.0 / R_arr)
+
+
+# ---------------------------------------------------------------------
+# ABCD-based curvature propagation
+# ---------------------------------------------------------------------
+
+def residual_abcd(
+    ABCD: Array,
+    curv_in: float,
+    curv_out: float,
+) -> Array:
+    """
+    Residual ABCD matrix after factoring input/output curvatures.
+
+    We factor out quadratic phases
+
+        Q_in(x)  = exp(i π curv_in  x² / λ),
+        Q_out(x) = exp(i π curv_out x² / λ),
+
+    from the Collins integral. The residual LCT has matrix:
+
+        a_res = a + b * curv_in,
+        d_res = d - b * curv_out,
+        c_res = (a_res * d_res - 1) / b,
+
+    with the same b. This preserves unimodularity exactly.
+    """
+    a, b, c, d = ABCD.flatten()
+
+    a_res = a + b * curv_in
+    d_res = d - b * curv_out
+    c_res = (a_res * d_res - 1.0) / b
+
+    return np.array([[a_res, b], [c_res, d_res]])
+
+
+def residual_curv_cancel(ABCD: Array) -> tuple[float, float]:
+    """
+    Choose curvatures that cancel the LCT's intrinsic quadratics.
+
+        curv_in  = -a / b,
+        curv_out =  d / b,
+
+    which yields a_res = 0 and d_res = 0, i.e. the residual LCT has
+    no quadratic phases and is purely kernel-like.
+
+    This maximises curvature sampling headroom, but does not correspond
+    to the physical beam curvature unless the system truly removes that
+    curvature.
+    """
+    a, b, c, d = ABCD.flatten()
+    curv_in = -a / b
+    curv_out = d / b
+    return float(curv_in), float(curv_out)
+
+
+def propagate_curv(ABCD: Array, curv_in: float | Array) -> Array:
+    """
+    Propagate curvature 1/R through an ABCD segment.
+
+    Uses the scalar curvature law:
+
+        curv_out = (C + D * curv_in) / (A + B * curv_in),
+
+    where ABCD = [[A, B], [C, D]].
+
+    Parameters
+    ----------
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix.
+    curv_in : float or Array
+        Input curvature 1/R_in [1/m].
+
+    Returns
+    -------
+    Array
+        Output curvature 1/R_out [1/m].
+    """
+    a, b, c, d = ABCD.flatten()
+    return (c + d * curv_in) / (a + b * curv_in)
+
+
+# ---------------------------------------------------------------------
+# Curvature sampling diagnostics
+# ---------------------------------------------------------------------
+
+
+def curvature_sampling_parameter(
+    x: Array,
+    lam: float,
+    curv: float | Array,
+    eps: float = 1e-30,
+) -> Array:
+    """
+    Nyquist ratio for a pure curvature phase on a 1D grid.
+
+    For a phase
+
+        φ(x) = π curv x² / λ,
+
+    the edge phase increment is approximately
+
+        Δφ_max ≈ 2 |curv| X dx * (π / λ),
+
+    with X the half-range and dx the pixel spacing.
+
+    This function returns
+
+        p_curv = π / Δφ_max
+               = λ / (2π |curv| X dx),
+
+    so that p_curv >= 1 corresponds to Nyquist sampling of that curvature
+    on the given grid.
+
+    Parameters
+    ----------
+    x : Array
+        1D coordinate vector along an axis.
+    lam : float
+        Wavelength [m].
+    curv : float or Array
+        Curvature 1/R [1/m].
+    eps : float
+        Small additive term to avoid division by zero in flat cases.
+
+    Returns
+    -------
+    Array
+        Nyquist ratio p_curv (>= 1 is safe).
+    """
+    X = 0.5 * (x[-1] - x[0])
+    dx = x[1] - x[0]
+    factor = lam / (2.0 * np.pi)
+    denom = np.abs(curv) * X * dx + eps
+    return factor / denom

@@ -1,0 +1,561 @@
+"""
+Angular Spectrum Method (ASM)
+=============================
+
+Paraxial (Fresnel) angular spectrum propagation for scalar fields in free
+space on square grids.
+
+This module provides:
+
+  - Sampling diagnostics for ASM (aliasing / padding heuristics).
+  - Transfer-function (kernel) construction on the FFT grid.
+  - Low-level FFT-based propagation engine on padded square grids.
+  - High-level user-facing propagation functions:
+      * FFT-only ASM on the same spatial grid,
+      * FFT→MFT hybrid ASM onto arbitrary output grids.
+
+All propagation here is *paraxial*: the kernel corresponds to the Fresnel
+approximation in spatial-frequency (fx, fy) space. Full non-paraxial ASM is
+not included; if needed in future it should live in a dedicated module.
+
+Conventions
+-----------
+- Input grids for ASM are **square**:
+
+      u.shape == (N, N)
+
+- Pixel spacing d is **scalar**:
+
+      d : float  (dx = dy = d)
+
+- Padding is explicit via a factor Q >= 1:
+
+      N_fft = Q * N
+
+- The FFT-based ASM propagator is **unitary in ℓ²** on the padded grid
+  (for |H| = 1), so it preserves discrete throughput up to truncation
+  from cropping. No explicit scaling factor S is applied in the FFT-only
+  path.
+
+- The hybrid ASM→MFT path introduces a pixel-scale ratio between the FFT
+  grid and the output spatial grid; this is corrected via a scalar S to
+  keep the discrete energy consistent.
+"""
+
+from __future__ import annotations
+
+from typing import Dict
+
+import jax.numpy as np
+from jax import Array
+
+import dLux.utils as dlu
+from coords import unpack_coord_spec
+from mft import mft, mft_kernels
+
+
+# ---------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------
+
+
+def _ensure_square_shape(u: Array) -> int:
+    """
+    Ensure u is square (Ny == Nx); return N.
+
+    Raises
+    ------
+    ValueError
+        If u is not square.
+
+    Notes
+    -----
+    This check is shape-based and does not depend on JAX-traced values,
+    so it is safe in jit/vmap contexts as long as the shape is static.
+    """
+    Ny, Nx = u.shape
+    if Ny != Nx:
+        raise ValueError(
+            f"ASM currently requires square input arrays; got shape {u.shape}."
+        )
+    return int(Nx)
+
+
+def _asm_fft_core(
+    u: Array,
+    H: Array,
+    Q: int,
+    shift_input: bool,
+) -> tuple[Array, int]:
+    """
+    Shared FFT core for ASM.
+
+    Pads the input to N_fft, optionally applies ifftshift, then does
+    FFT → multiply by H. Returns the propagated spectrum U_prop and
+    the original N (for downstream cropping if needed).
+
+    Parameters
+    ----------
+    u : Array, shape (N, N)
+        Input field in spatial domain.
+    H : Array, shape (N_fft, N_fft)
+        ASM kernel in frequency domain.
+    Q : int
+        Padding factor (Q >= 1), N_fft = Q * N.
+    shift_input : bool
+        If True, apply np.fft.ifftshift to the padded input before FFT.
+        This is used in the FFT→MFT hybrid path to match MFT centering.
+
+    Returns
+    -------
+    U_prop : Array
+        Propagated spectrum on the FFT grid.
+    N : int
+        Original spatial grid size (N x N).
+    """
+    N = _ensure_square_shape(u)
+    if Q < 1:
+        raise ValueError(f"Q must be >= 1, got Q={Q}.")
+
+    N_fft = Q * N
+    if H.shape != (N_fft, N_fft):
+        raise ValueError(
+            f"H shape {H.shape} does not match expected ({N_fft}, {N_fft})."
+        )
+
+    # Pad input to FFT grid
+    u_pad = dlu.pad_to(u, N_fft)
+
+    # Optional shift to match MFT / frequency centering conventions
+    if shift_input:
+        u_pad = np.fft.ifftshift(u_pad)
+
+    # Forward FFT, apply ASM kernel in frequency domain
+    U = np.fft.fft2(u_pad)
+    U_prop = U * H
+
+    return U_prop, N
+
+
+# ---------------------------------------------------------------------
+# ASM sampling diagnostics
+# ---------------------------------------------------------------------
+
+
+def asm_sampling_parameter(
+    N: int,
+    d: float,
+    lam: float,
+    z: float,
+) -> float:
+    """
+    ASM aliasing Nyquist ratio p_alias for a square grid.
+
+    This is a simple heuristic derived from the alias-limited diameter
+    D_alias ≈ sqrt(N * λ * z). For a grid with:
+
+        N    : number of points per axis (square),
+        d    : pixel spacing [m],
+        D    : physical size = N * d,
+
+    we define
+
+        p_alias = D / D_alias = D / sqrt(N * λ * z).
+
+    Interpretation
+    --------------
+      - p_alias >= 1  → grid is large enough (in principle) to avoid
+                        strong wrap-around aliasing in ASM for distance z.
+      - p_alias <  1  → aliasing likely; padding (larger N_fft) is
+                        recommended.
+
+    Parameters
+    ----------
+    N : int
+        Unpadded grid size (N x N).
+    d : float
+        Pixel spacing [m].
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+
+    Returns
+    -------
+    float
+        p_alias Nyquist ratio.
+    """
+    N_int = int(N)
+    dx = float(d)
+    lam = float(lam)
+    z = float(z)
+
+    D = N_int * dx
+    D_alias = np.sqrt(N_int * lam * z)
+    p_alias = D / D_alias
+
+    return float(p_alias)
+
+
+def asm_diagnostics(
+    N: int,
+    d: float,
+    lam: float,
+    z: float,
+) -> Dict[str, float]:
+    """
+    Compute ASM-specific diagnostic quantities and suggested padding.
+
+    This function focuses on FFT/ASM aliasing behaviour, not on generic
+    beam-spread or Fresnel-number physics (those should live elsewhere).
+
+    Parameters
+    ----------
+    N : int
+        Unpadded grid size (N x N).
+    d : float
+        Pixel spacing [m].
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+
+    Returns
+    -------
+    dict
+        {
+          "N": int,
+          "dx": float,
+          "D": float,
+          "f_max": float,
+          "lambda_fmax": float,
+          "D_alias": float,
+          "p_alias": float,
+          "Q_alias_float": float,
+          "Q_alias_int": int,
+        }
+
+    Interpretation
+    --------------
+    - D_alias is the alias-limited characteristic size (~ sqrt(N λ z)).
+    - p_alias = D / D_alias; p_alias >= 1 is numerically safer.
+    - Q_alias_float = D_alias / D is the padding factor needed to
+      reach p_alias ≈ 1; Q_alias_int = ceil(Q_alias_float).
+    """
+    N_int = int(N)
+    dx = float(d)
+    lam = float(lam)
+    z = float(z)
+
+    D = N_int * dx
+    f_max = 1.0 / (2.0 * dx)
+    lambda_fmax = lam * f_max
+
+    D_alias = float(np.sqrt(N_int * lam * z))
+    p_alias = float(D / D_alias)
+    Q_alias_float = float(D_alias / D)
+    Q_alias_int = int(np.ceil(Q_alias_float))
+
+    return {
+        "N": N_int,
+        "dx": dx,
+        "D": D,
+        "f_max": f_max,
+        "lambda_fmax": lambda_fmax,
+        "D_alias": D_alias,
+        "p_alias": p_alias,
+        "Q_alias_float": Q_alias_float,
+        "Q_alias_int": Q_alias_int,
+    }
+
+
+# ---------------------------------------------------------------------
+# FFT-grid kernel builder (paraxial only)
+# ---------------------------------------------------------------------
+
+
+def asm_kernel(
+    N_fft: int,
+    d: float,
+    lam: float,
+    z: float,
+) -> Array:
+    """
+    Paraxial ASM transfer function H(fx, fy; z) on the FFT grid.
+
+    This implements the Fresnel (paraxial) angular spectrum kernel:
+
+        H(fx, fy; z) = exp(-i π λ z (fx² + fy²)),
+
+    where fx, fy are spatial frequencies (cycles per meter) sampled on
+    the FFT grid:
+
+        fx = np.fft.fftfreq(N_fft, d).
+
+    Parameters
+    ----------
+    N_fft : int
+        FFT grid size. ASM uses square grids (N_fft x N_fft).
+    d : float
+        Padded-grid sampling [m].
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+
+    Returns
+    -------
+    H : Array, shape (N_fft, N_fft)
+        ASM transfer function on the FFT grid.
+    """
+    N_int = int(N_fft)
+    dx = float(d)
+    lam = float(lam)
+    z = float(z)
+
+    # Spatial frequency grid (cycles per meter)
+    fx = np.fft.fftfreq(N_int, dx)  # shape (N_fft,)
+    FX, FY = np.meshgrid(fx, fx, indexing="xy")
+
+    # Paraxial Fresnel phase
+    phase = -np.pi * lam * z * (FX**2 + FY**2)
+    H = np.exp(1j * phase)
+
+    return H
+
+
+# ---------------------------------------------------------------------
+# Low-level FFT engine
+# ---------------------------------------------------------------------
+
+
+def asm_kernel_prop(
+    u: Array,
+    H: Array,
+    Q: int = 1,
+    crop: bool = True,
+) -> Array:
+    """
+    Low-level FFT-based ASM propagation using a precomputed kernel H.
+
+    Parameters
+    ----------
+    u : Array, shape (N, N)
+        Input field on an array-centered grid.
+    H : Array, shape (N_fft, N_fft)
+        ASM transfer function on the FFT grid.
+    Q : int
+        Padding factor (Q >= 1). N_fft = Q * N.
+    crop : bool
+        If True, crop the propagated padded field back to (N, N).
+
+    Returns
+    -------
+    Array
+        Propagated field, cropped if requested.
+    """
+    U_prop, N = _asm_fft_core(u, H, Q, shift_input=False)
+    u_pad_z = np.fft.ifft2(U_prop)
+
+    if crop:
+        return dlu.crop_to(u_pad_z, N)
+
+    return u_pad_z
+
+
+# ---------------------------------------------------------------------
+# High-level FFT-only ASM propagator
+# ---------------------------------------------------------------------
+
+
+def asm_prop(
+    u: Array,
+    lam: float,
+    z: float,
+    d: float,
+    Q: int,
+    crop: bool = True,
+) -> Array:
+    """
+    High-level ASM propagation using FFT-based method on a square grid.
+
+    Parameters
+    ----------
+    u : Array, shape (N, N)
+        Input field on an array-centered grid.
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+    d : float
+        Input pixel spacing [m]. Padding does not change d.
+    Q : int
+        Padding factor (Q >= 1). N_fft = Q * N.
+    crop : bool
+        If True, crop back to the original (N, N) grid.
+        If False, return the full padded grid (N_fft, N_fft).
+
+    Returns
+    -------
+    Array
+        Propagated field.
+    """
+    N = _ensure_square_shape(u)
+    dx = float(d)
+
+    if Q < 1:
+        raise ValueError(f"Q must be >= 1, got Q={Q}.")
+
+    N_fft = Q * N
+
+    # Build ASM kernel on FFT grid
+    H = asm_kernel(
+        N_fft=N_fft,
+        d=dx,
+        lam=lam,
+        z=z,
+    )
+
+    # Propagate using kernel
+    return asm_kernel_prop(
+        u=u,
+        H=H,
+        Q=Q,
+        crop=crop,
+    )
+
+
+# ---------------------------------------------------------------------
+# Hybrid FFT → MFT ASM (arbitrary output grid)
+# ---------------------------------------------------------------------
+
+
+def asm_mft_kernel_prop(
+    u: Array,
+    H: Array,
+    Q: int,
+    Kx: Array,
+    Ky: Array,
+    S: float,
+) -> Array:
+    """
+    Hybrid ASM: FFT-based propagation in frequency space,
+    then MFT to arbitrary spatial output grid.
+
+    Parameters
+    ----------
+    u : Array, shape (N, N)
+        Input field in spatial domain.
+    H : Array, shape (N_fft, N_fft)
+        ASM kernel in frequency domain.
+    Q : int
+        Padding factor (Q >= 1), N_fft = Q*N.
+    Kx, Ky : Array
+        MFT kernels mapping from frequency grid (fx, fy)
+        to output spatial grid (x', y').
+    S : float
+        Pixel-scale correction factor to keep discrete throughput
+        consistent between FFT and MFT grids.
+
+    Returns
+    -------
+    Array
+        Propagated field on the MFT-defined output grid.
+    """
+    U_prop, _ = _asm_fft_core(u, H, Q, shift_input=True)
+    u_out = mft(U_prop, Kx, Ky)
+    return S * u_out
+
+
+def asm_prop_mft(
+    u: Array,
+    lam: float,
+    z: float,
+    d_in: float,
+    Q: int,
+    spec_out: Array | tuple,
+) -> Array:
+    """
+    ASM propagation in frequency domain + MFT inverse transform
+    onto an arbitrary spatial output grid.
+
+    Parameters
+    ----------
+    u : Array, shape (N, N)
+        Input field on an array-centered grid.
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+    d_in : float
+        Input pixel spacing [m].
+    Q : int
+        Padding factor (Q >= 1). N_fft = Q * N.
+    spec_out : Array or tuple
+        Output grid specification, using the same CoordSpec API as
+        fraunhofer/mft:
+
+          - (N, d) or ((Nx, Ny), (dx, dy)) for uniform grids,
+          - x                → 1D vector, symmetric x=y,
+          - (x, y)           → explicit per-axis coords.
+
+    Returns
+    -------
+    Array
+        Propagated field on the output grid.
+    """
+    N = _ensure_square_shape(u)
+    dx_in = float(d_in)
+
+    if Q < 1:
+        raise ValueError(f"Q must be >= 1, got Q={Q}.")
+
+    N_fft = Q * N
+
+    # ASM kernel on FFT grid (paraxial)
+    H = asm_kernel(
+        N_fft=N_fft,
+        d=dx_in,
+        lam=lam,
+        z=z,
+    )
+
+    # Frequency coordinates (cycles/m)
+    fx = np.fft.fftfreq(N_fft, dx_in)  # (N_fft,)
+    FX, FY = np.meshgrid(fx, fx, indexing="xy")
+
+    # Output spatial coords from spec_out
+    x_out, y_out = unpack_coord_spec(spec_out)
+    dx_out = x_out[1] - x_out[0]
+    dy_out = y_out[1] - y_out[0]
+
+    # Per-axis cutoff frequencies from the output sampling
+    f_cx = 1.0 / (2.0 * dx_out)
+    f_cy = 1.0 / (2.0 * dy_out)
+
+    # Mask frequencies that cannot be represented on the output grid
+    mask = (np.abs(FX) <= f_cx) & (np.abs(FY) <= f_cy)
+    H_masked = np.where(mask, H, 0.0)  # shape (N_fft, N_fft)
+
+    # Frequency spacing
+    df = float(fx[1] - fx[0])
+
+    # Build MFT kernels: frequency -> space
+    Kx, Ky = mft_kernels(
+        spec_in=(fx, fx),
+        spec_out=(x_out, y_out),
+        alpha=2.0 * np.pi,
+        weight=(dx_in * df, dx_in * df),  # ≈ 1 / N_fft per axis
+    )
+
+    # Pixel-scale correction between FFT and spatial output grids
+    S = np.sqrt((dx_out * dy_out) / (dx_in * dx_in))
+
+    return asm_mft_kernel_prop(
+        u=u,
+        H=H_masked,
+        Q=Q,
+        Kx=Kx,
+        Ky=Ky,
+        S=S,
+    )
