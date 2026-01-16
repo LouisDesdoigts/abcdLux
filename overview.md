@@ -494,32 +494,28 @@ ASM is best for:
 
 Core **Linear Canonical Transform** implementation:
 
-- Low-level kernel builders:
-  - `lct_kernels_from_coords(coords_in, coords_out, lam, ABCD)`,
-  - `lct_kernels(N_in, d_in, N_out, d_out, lam, ABCD)` (uniform-grid convenience).
-- Cached application:
-  - `lct_cached(u_in, pre, Kx, Ky, post, pref, scale)`.
-- High-level propagation:
-  - `lct_prop_uniform(u_in, d_in, N_out, d_out, lam, ABCD)`,
-  - `lct_prop_coords(u_in, coords_in, coords_out, lam, ABCD)`.
-
-Residual / curvature-aware LCT:
-
+- `lct_kernels(spec_in, spec_out, lam, ABCD)`:
+  - builds LCT kernels.
+- `lct_kernel_prop(u_in, pre, Kx, Ky, post, pref, scale)`:
+  - cached application of LCT kernels.
+- `lct_prop_basic(u_in, spec_in, spec_out, lam, ABCD)`:
+  - Basic LCT propagation
 - `lct_prop(u_in, coords_in, coords_out, lam, ABCD, curv_in=None, curv_out=None, mode="physical"|"cancel"|"manual", strip_input=True, return_residual=False)`:
-  - interprets input curvature and ABCD,
-  - builds a residual ABCD (via `curvature.residual_abcd`),
-  - optionally removes input curvature, applies residual LCT, and re-applies output curvature.
+  - Residual / curvature-aware LCT:
+    - interprets input curvature and ABCD,
+    - builds a residual ABCD (via `curvature.residual_abcd`),
+    - optionally removes input curvature, applies residual LCT, and re-applies output curvature.
 
-Modes:
+  - Modes:
 
-- `"physical"`:
-  - If `curv_in` is `None`, assume flat input.
-  - Propagate curvature using `propagate_curv`.
-- `"cancel"`:
-  - Choose curvatures so the residual LCT has no quadratic phases ($a_\text{res} = d_\text{res} = 0$).
-  - Maximises numerical headroom, but residual field phase is not directly the physical one.
-- `"manual"`:
-  - Use user-specified `curv_in`, `curv_out`.
+    - `"physical"`:
+      - If `curv_in` is `None`, assume flat input.
+      - Propagate curvature using `propagate_curv`.
+    - `"cancel"`:
+      - Choose curvatures so the residual LCT has no quadratic phases ($a_\text{res} = d_\text{res} = 0$).
+      - Maximises numerical headroom, but residual field phase is not directly the physical one.
+    - `"manual"`:
+      - Use user-specified `curv_in`, `curv_out`.
 
 Sampling diagnostics:
 
