@@ -472,11 +472,11 @@ Angular Spectrum Method:
 
 - `asm_diagnostics(N, d, lam, z)`:
   - returns useful quantities for judging aliasing and padding requirements.
-- `asm_kernel(N_fft, d, lam, z, paraxial=True)`:
+- `asm_kernel(N_fft, d, lam, z)`:
   - builds the transfer function $H(k_x, k_y; z)$ on FFT grid.
-- `asm_fft_cached(u, S, H, Q, crop=True)`:
+- `asm_kernel_prop(u, H, Q, crop=True)`:
   - applies ASM on a padded grid with precomputed kernel.
-- `asm_prop_fft(u, lam, z, d, Q, paraxial=True, crop=True)`:
+- `asm_prop(u, lam, z, d, Q, crop=True)`:
   - high-level FFT-based ASM propagator.
 
 The module is deliberately restricted:
