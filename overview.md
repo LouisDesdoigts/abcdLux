@@ -457,16 +457,12 @@ Reference: T. A. Soummer et al., “Fast computation of Lyot-style coronagraph p
 
 Fraunhofer / far-field propagation via MFT, basically LCT with ABCD = Fraunhofer matrix.
 
-- `fraunhofer_kernels(N_in, d_in, N_out, d_out, lam, f)`:
+- `fraunhofer_kernels(spec_in, spec_out, lam, f)`:
   - builds scalar `S` and MFT kernels `Kx, Ky` for uniform grids.
-- `fraunhofer_kernels_from_coords(coords_in, coords_out, lam, f)`:
-  - same for arbitrary coordinate grids.
 - `fraunhofer_kernel_prop(u_pupil, S, Kx, Ky)`:
   - apply precomputed kernels.
-- `fraunhofer_prop_mft(u_pupil, d_in, N_out, d_out, lam, f)`:
+- `fraunhofer_prop(u_pupil, spec_in, spec_out, lam, f)`:
   - high-level uniform-grid interface.
-- `fraunhofer_prop_coords(u_pupil, coords_in, coords_out, lam, f)`:
-  - arbitrary-grid interface.
 
 This is the recommended way to propagate from a pupil to a focal plane when your system is well described by a single Fraunhofer transform.
 
