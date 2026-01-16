@@ -20,7 +20,7 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from curvature import (
+from .curvature import (
     # quad_phase,
     # apply_curv,
     # remove_curv,

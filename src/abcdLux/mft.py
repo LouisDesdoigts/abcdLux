@@ -44,7 +44,7 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from coords import unpack_coord_spec
+from .coords import unpack_coord_spec
 
 
 # ---------------------------------------------------------------------
