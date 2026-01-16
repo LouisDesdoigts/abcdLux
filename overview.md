@@ -539,7 +539,7 @@ This is the **core engine** for:
 
 - Build pupil grid and field.
 - Choose output grid to match desired $\lambda/D$ sampling.
-- Use `fraunhofer_prop_mft` (or `lct_prop` with Fraunhofer ABCD).
+- Use `fraunhofer_prop` (or `lct_prop` with Fraunhofer ABCD).
 
 Example:
 
@@ -555,11 +555,10 @@ dx_pup = D / N_pup
 N_out = 64
 dx_out = lam * f / (N_pup * dx_pup)
 
-u_psf = fraunhofer_prop_mft(
+u_psf = fraunhofer_prop(
     u_pupil=u_pup,
-    d_in=dx_pup,
-    N_out=N_out,
-    d_out=dx_out,
+    spec_in=((Nx, Ny), dx_pup),
+    spec_out=(N_out, dx_out),
     lam=lam,
     f=f,
 )
@@ -619,7 +618,7 @@ u_defocus = lct_prop(
 
 A sensible split:
 
-- Use ASM (`asm_prop_fft`) on a fixed pupil-scale grid to track wavefront evolution over many $z$ on a wide FoV (near-field, relay pupils).
+- Use ASM (`asm_prop`) on a fixed pupil-scale grid to track wavefront evolution over many $z$ on a wide FoV (near-field, relay pupils).
 - Use LCT only for transitions that change FoV or sampling (e.g. pupil → PSF patch on detector).
 
 You can also use the Gaussian beam (`gauss_beam`) throughout to maintain consistent FoVs and sampling per plane.
@@ -651,7 +650,7 @@ JAX-specific considerations:
 - **Suffixes**:
   - `_kernel` / `_kernels`: functions that build transfer functions.
   - `_prop`, `_kernel_prop`: functions that *apply* existing kernels.
-  - High-level functions have simpler names (e.g. `lct_prop`, `fraunhofer_prop_mft`, `asm_prop_fft`).
+  - High-level functions have simpler names (e.g. `lct_prop`, `asm_prop_mft`).
 
 Private helpers (internal use only) are prefixed with `_`.
 
