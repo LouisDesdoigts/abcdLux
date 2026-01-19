@@ -18,7 +18,7 @@ import jax.numpy as np
 from jax import Array
 
 import dLux.utils as dlu
-from coords import unpack_coords, unpack_size, unpack_scale
+from .coords import unpack_coords, unpack_size, unpack_scale
 
 
 # ---------------------------------------------------------------------

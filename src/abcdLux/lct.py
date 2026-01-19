@@ -41,11 +41,11 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from coords import (
+from .coords import (
     unpack_coord_spec,
     unpack_coords,
 )
-from curvature import (
+from .curvature import (
     r2_coords,
     apply_curv,
     remove_curv,
@@ -53,7 +53,7 @@ from curvature import (
     residual_abcd,
     residual_curv_cancel,
 )
-from mft import (
+from .mft import (
     mft,
     mft_sampling_parameter,
     mft_phase_parameter,

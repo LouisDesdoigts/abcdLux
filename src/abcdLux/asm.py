@@ -50,8 +50,8 @@ import jax.numpy as np
 from jax import Array
 
 import dLux.utils as dlu
-from coords import unpack_coord_spec
-from mft import mft, mft_kernels
+from .coords import unpack_coord_spec
+from .mft import mft, mft_kernels
 
 
 # ---------------------------------------------------------------------
