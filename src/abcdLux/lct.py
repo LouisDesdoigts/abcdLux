@@ -52,6 +52,7 @@ from .curvature import (
     propagate_curv,
     residual_abcd,
     residual_curv_cancel,
+    factorise_curv,
 )
 from .mft import (
     mft,
@@ -352,26 +353,9 @@ def lct_prop(
         Output field, either residual or physical depending on
         return_residual.
     """
-    a, b, c, d = ABCD.flatten()
 
-    # Decide curvatures
-    if mode == "physical":
-        if curv_in is None:
-            curv_in = 0.0
-        if curv_out is None:
-            curv_out = propagate_curv(ABCD, curv_in)
-    elif mode == "cancel":
-        curv_in, curv_out = residual_curv_cancel(ABCD)
-    elif mode == "manual":
-        if curv_in is None or curv_out is None:
-            raise ValueError("mode='manual' requires curv_in and curv_out.")
-    else:
-        raise ValueError(
-            f"Unknown mode '{mode}'. Use 'physical', 'cancel', or 'manual'."
-        )
-
-    # Build residual ABCD
-    ABCD_res = residual_abcd(ABCD, curv_in, curv_out)
+    # factorise curvatures and build residual ABCD matrix
+    ABCD_res, curv_in, curv_out = factorise_curv(ABCD, curv_in, curv_out, mode)
 
     # Build residual input field (if needed)
     if strip_input and curv_in != 0.0:
