@@ -402,8 +402,8 @@ def lct_phase_parameter(x_in: Array, x_out: Array, lam: float, b):
 def lct_sampling_metrics(
     lam: float,
     ABCD: Array,
-    coords_in,
-    coords_out,
+    spec_in,
+    spec_out,
     curv_in = None,
     curv_out = None,
     mode = None,
@@ -425,9 +425,9 @@ def lct_sampling_metrics(
         Wavelength [m].
     ABCD : Array, shape (2, 2)
         LCT matrix [[a, b], [c, d]].
-    coords_in : Array or (x_in, y_in)
+    spec_in : CoordSpec
         Input coordinates.
-    coords_out : Array or (x_out, y_out)
+    spec_out : CoordSpec
         Output coordinates.
 
     Returns
@@ -445,8 +445,8 @@ def lct_sampling_metrics(
 
     a, b, c, d = ABCD.flatten()
 
-    x_in, y_in = unpack_coords(coords_in)
-    x_out, y_out = unpack_coords(coords_out)
+    x_in, y_in = unpack_coord_spec(spec_in)
+    x_out, y_out = unpack_coord_spec(spec_out)
 
     dx_in_x = x_in[1] - x_in[0]
     dx_in_y = y_in[1] - y_in[0]
