@@ -18,7 +18,7 @@ import jax.numpy as np
 from jax import Array
 
 import dLux.utils as dlu
-from .coords import unpack_coords, unpack_size, unpack_scale
+from .coords import unpack_coords, unpack_coord_spec, unpack_size, unpack_scale
 
 
 # ---------------------------------------------------------------------
@@ -26,22 +26,27 @@ from .coords import unpack_coords, unpack_size, unpack_scale
 # ---------------------------------------------------------------------
 
 
-def r2_coords(coords: Array | tuple) -> Array:
+def r2_coords(spec_in: Array | tuple) -> Array:
     """
     Return r² = x² + y² on a separable grid.
 
     Parameters
     ----------
-    coords : Array or (x, y)
-        1D Array → x = y = coords
-        (x, y)   → explicit per-axis coordinates
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec). Typical examples:
+          - (N, d)           → square uniform grid
+          - ((Nx, Ny), (dx, dy))
+          - x                → 1D vector, symmetric x=y
+          - (x, y)           → explicit per-axis coords
+        The lengths implied by spec_in must be compatible with
+        u_in.shape; otherwise matrix multiplications will fail.
 
     Returns
     -------
     Array
         r² grid with shape (Ny, Nx) in (y, x) ordering.
     """
-    x, y = unpack_coords(coords)
+    x, y = unpack_coord_spec(spec_in)
     return (y**2)[:, None] + (x**2)[None, :]
 
 

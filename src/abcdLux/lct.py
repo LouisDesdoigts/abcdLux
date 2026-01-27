@@ -277,8 +277,8 @@ def lct_prop_basic(
 
 def lct_prop(
     u_in: Array,
-    coords_in,
-    coords_out,
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
     lam: float,
     ABCD: Array,
     curv_in: float | None = None,
@@ -322,8 +322,14 @@ def lct_prop(
         physical field U_in and we build a residual u_in by removing
         the input curvature. If strip_input=False, u_in is assumed to
         already be residual and is passed into the LCT directly.
-    coords_in, coords_out
-        Input and output coordinates (x or (x, y) tuples).
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec). Typical examples:
+          - (N, d)           → square uniform grid
+          - ((Nx, Ny), (dx, dy))
+          - x                → 1D vector, symmetric x=y
+          - (x, y)           → explicit per-axis coords
+        The lengths implied by spec_in must be compatible with
+        u_in.shape; otherwise matrix multiplications will fail.
     lam : float
         Wavelength [m].
     ABCD : Array, shape (2, 2)
@@ -369,15 +375,15 @@ def lct_prop(
 
     # Build residual input field (if needed)
     if strip_input and curv_in != 0.0:
-        u_res_in = remove_curv(u_in, coords_in, lam, curv_in)
+        u_res_in = remove_curv(u_in, spec_in, lam, curv_in)
     else:
         u_res_in = u_in
 
     # Apply core LCT on residual ABCD
     u_res_out = lct_prop_basic(
         u_in=u_res_in,
-        spec_in=coords_in,
-        spec_out=coords_out,
+        spec_in=spec_in,
+        spec_out=spec_out,
         lam=lam,
         ABCD=ABCD_res,
     )
@@ -387,7 +393,7 @@ def lct_prop(
 
     # Re-apply output curvature to get physical field
     if curv_out != 0.0:
-        return apply_curv(u_res_out, coords_out, lam, curv_out)
+        return apply_curv(u_res_out, spec_out, lam, curv_out)
 
     return u_res_out
 
