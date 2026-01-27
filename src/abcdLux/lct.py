@@ -404,6 +404,9 @@ def lct_sampling_metrics(
     ABCD: Array,
     coords_in,
     coords_out,
+    curv_in = None,
+    curv_out = None,
+    mode = None,
 ) -> dict:
     """
     LCT sampling diagnostics for arbitrary coordinate grids.
@@ -436,6 +439,10 @@ def lct_sampling_metrics(
           "p_in_y", "p_out_y",
         }
     """
+
+    if mode is not None:
+        ABCD, _, _ = factorise_curv(ABCD, curv_in, curv_out, mode)
+
     a, b, c, d = ABCD.flatten()
 
     x_in, y_in = unpack_coords(coords_in)
