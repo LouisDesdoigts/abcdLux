@@ -37,6 +37,7 @@ checks are enforced here.
 
 from __future__ import annotations
 from jax import Array
+import jax.numpy as np
 import dLux.utils as dlu
 
 
@@ -80,9 +81,9 @@ def unpack_scale(d: float | tuple) -> tuple[float, float]:
     """
     if isinstance(d, tuple):
         dx, dy = d
-        return float(dx), float(dy)
-    val = float(d)
-    return val, val    
+        return dx, dy
+    val = d
+    return val, val
 
 
 def unpack_coords(coords: Array | tuple) -> tuple[Array, Array]:
@@ -131,10 +132,7 @@ def _is_size_like(obj) -> bool:
         and all(isinstance(v, int) for v in obj)
     ):
         return True
-    if (
-        isinstance(obj, Array)
-        and obj.shape == ()
-    ):
+    if isinstance(obj, Array) and obj.shape == ():
         return True
     if (
         isinstance(obj, tuple)
@@ -154,10 +152,7 @@ def _is_scale_like(obj) -> bool:
         and all(isinstance(v, (int, float)) for v in obj)
     ):
         return True
-    if (
-        isinstance(obj, Array)
-        and obj.shape == ()
-    ):
+    if isinstance(obj, Array) and obj.shape == ():
         return True
     if (
         isinstance(obj, tuple)
