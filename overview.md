@@ -457,16 +457,12 @@ Reference: T. A. Soummer et al., “Fast computation of Lyot-style coronagraph p
 
 Fraunhofer / far-field propagation via MFT, basically LCT with ABCD = Fraunhofer matrix.
 
-- `fraunhofer_kernels(N_in, d_in, N_out, d_out, lam, f)`:
+- `fraunhofer_kernels(spec_in, spec_out, lam, f)`:
   - builds scalar `S` and MFT kernels `Kx, Ky` for uniform grids.
-- `fraunhofer_kernels_from_coords(coords_in, coords_out, lam, f)`:
-  - same for arbitrary coordinate grids.
 - `fraunhofer_kernel_prop(u_pupil, S, Kx, Ky)`:
   - apply precomputed kernels.
-- `fraunhofer_prop_mft(u_pupil, d_in, N_out, d_out, lam, f)`:
+- `fraunhofer_prop(u_pupil, spec_in, spec_out, lam, f)`:
   - high-level uniform-grid interface.
-- `fraunhofer_prop_coords(u_pupil, coords_in, coords_out, lam, f)`:
-  - arbitrary-grid interface.
 
 This is the recommended way to propagate from a pupil to a focal plane when your system is well described by a single Fraunhofer transform.
 
@@ -476,11 +472,11 @@ Angular Spectrum Method:
 
 - `asm_diagnostics(N, d, lam, z)`:
   - returns useful quantities for judging aliasing and padding requirements.
-- `asm_kernel(N_fft, d, lam, z, paraxial=True)`:
+- `asm_kernel(N_fft, d, lam, z)`:
   - builds the transfer function $H(k_x, k_y; z)$ on FFT grid.
-- `asm_fft_cached(u, S, H, Q, crop=True)`:
+- `asm_kernel_prop(u, H, Q, crop=True)`:
   - applies ASM on a padded grid with precomputed kernel.
-- `asm_prop_fft(u, lam, z, d, Q, paraxial=True, crop=True)`:
+- `asm_prop(u, lam, z, d, Q, crop=True)`:
   - high-level FFT-based ASM propagator.
 
 The module is deliberately restricted:
@@ -498,32 +494,28 @@ ASM is best for:
 
 Core **Linear Canonical Transform** implementation:
 
-- Low-level kernel builders:
-  - `lct_kernels_from_coords(coords_in, coords_out, lam, ABCD)`,
-  - `lct_kernels(N_in, d_in, N_out, d_out, lam, ABCD)` (uniform-grid convenience).
-- Cached application:
-  - `lct_cached(u_in, pre, Kx, Ky, post, pref, scale)`.
-- High-level propagation:
-  - `lct_prop_uniform(u_in, d_in, N_out, d_out, lam, ABCD)`,
-  - `lct_prop_coords(u_in, coords_in, coords_out, lam, ABCD)`.
-
-Residual / curvature-aware LCT:
-
+- `lct_kernels(spec_in, spec_out, lam, ABCD)`:
+  - builds LCT kernels.
+- `lct_kernel_prop(u_in, pre, Kx, Ky, post, pref, scale)`:
+  - cached application of LCT kernels.
+- `lct_prop_basic(u_in, spec_in, spec_out, lam, ABCD)`:
+  - Basic LCT propagation
 - `lct_prop(u_in, coords_in, coords_out, lam, ABCD, curv_in=None, curv_out=None, mode="physical"|"cancel"|"manual", strip_input=True, return_residual=False)`:
-  - interprets input curvature and ABCD,
-  - builds a residual ABCD (via `curvature.residual_abcd`),
-  - optionally removes input curvature, applies residual LCT, and re-applies output curvature.
+  - Residual / curvature-aware LCT:
+    - interprets input curvature and ABCD,
+    - builds a residual ABCD (via `curvature.residual_abcd`),
+    - optionally removes input curvature, applies residual LCT, and re-applies output curvature.
 
-Modes:
+  - Modes:
 
-- `"physical"`:
-  - If `curv_in` is `None`, assume flat input.
-  - Propagate curvature using `propagate_curv`.
-- `"cancel"`:
-  - Choose curvatures so the residual LCT has no quadratic phases ($a_\text{res} = d_\text{res} = 0$).
-  - Maximises numerical headroom, but residual field phase is not directly the physical one.
-- `"manual"`:
-  - Use user-specified `curv_in`, `curv_out`.
+    - `"physical"`:
+      - If `curv_in` is `None`, assume flat input.
+      - Propagate curvature using `propagate_curv`.
+    - `"cancel"`:
+      - Choose curvatures so the residual LCT has no quadratic phases ($a_\text{res} = d_\text{res} = 0$).
+      - Maximises numerical headroom, but residual field phase is not directly the physical one.
+    - `"manual"`:
+      - Use user-specified `curv_in`, `curv_out`.
 
 Sampling diagnostics:
 
@@ -547,7 +539,7 @@ This is the **core engine** for:
 
 - Build pupil grid and field.
 - Choose output grid to match desired $\lambda/D$ sampling.
-- Use `fraunhofer_prop_mft` (or `lct_prop` with Fraunhofer ABCD).
+- Use `fraunhofer_prop` (or `lct_prop` with Fraunhofer ABCD).
 
 Example:
 
@@ -563,11 +555,10 @@ dx_pup = D / N_pup
 N_out = 64
 dx_out = lam * f / (N_pup * dx_pup)
 
-u_psf = fraunhofer_prop_mft(
+u_psf = fraunhofer_prop(
     u_pupil=u_pup,
-    d_in=dx_pup,
-    N_out=N_out,
-    d_out=dx_out,
+    spec_in=((Nx, Ny), dx_pup),
+    spec_out=(N_out, dx_out),
     lam=lam,
     f=f,
 )
@@ -627,7 +618,7 @@ u_defocus = lct_prop(
 
 A sensible split:
 
-- Use ASM (`asm_prop_fft`) on a fixed pupil-scale grid to track wavefront evolution over many $z$ on a wide FoV (near-field, relay pupils).
+- Use ASM (`asm_prop`) on a fixed pupil-scale grid to track wavefront evolution over many $z$ on a wide FoV (near-field, relay pupils).
 - Use LCT only for transitions that change FoV or sampling (e.g. pupil → PSF patch on detector).
 
 You can also use the Gaussian beam (`gauss_beam`) throughout to maintain consistent FoVs and sampling per plane.
@@ -659,7 +650,7 @@ JAX-specific considerations:
 - **Suffixes**:
   - `_kernel` / `_kernels`: functions that build transfer functions.
   - `_prop`, `_kernel_prop`: functions that *apply* existing kernels.
-  - High-level functions have simpler names (e.g. `lct_prop`, `fraunhofer_prop_mft`, `asm_prop_fft`).
+  - High-level functions have simpler names (e.g. `lct_prop`, `asm_prop_mft`).
 
 Private helpers (internal use only) are prefixed with `_`.
 
