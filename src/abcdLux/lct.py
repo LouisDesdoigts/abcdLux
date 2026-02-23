@@ -52,6 +52,7 @@ from .curvature import (
     propagate_curv,
     residual_abcd,
     residual_curv_cancel,
+    factorise_curv,
 )
 from .mft import (
     mft,
@@ -277,8 +278,8 @@ def lct_prop_basic(
 
 def lct_prop(
     u_in: Array,
-    coords_in,
-    coords_out,
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
     lam: float,
     ABCD: Array,
     curv_in: float | None = None,
@@ -322,8 +323,14 @@ def lct_prop(
         physical field U_in and we build a residual u_in by removing
         the input curvature. If strip_input=False, u_in is assumed to
         already be residual and is passed into the LCT directly.
-    coords_in, coords_out
-        Input and output coordinates (x or (x, y) tuples).
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec). Typical examples:
+          - (N, d)           → square uniform grid
+          - ((Nx, Ny), (dx, dy))
+          - x                → 1D vector, symmetric x=y
+          - (x, y)           → explicit per-axis coords
+        The lengths implied by spec_in must be compatible with
+        u_in.shape; otherwise matrix multiplications will fail.
     lam : float
         Wavelength [m].
     ABCD : Array, shape (2, 2)
@@ -346,38 +353,21 @@ def lct_prop(
         Output field, either residual or physical depending on
         return_residual.
     """
-    a, b, c, d = ABCD.flatten()
 
-    # Decide curvatures
-    if mode == "physical":
-        if curv_in is None:
-            curv_in = 0.0
-        if curv_out is None:
-            curv_out = propagate_curv(ABCD, curv_in)
-    elif mode == "cancel":
-        curv_in, curv_out = residual_curv_cancel(ABCD)
-    elif mode == "manual":
-        if curv_in is None or curv_out is None:
-            raise ValueError("mode='manual' requires curv_in and curv_out.")
-    else:
-        raise ValueError(
-            f"Unknown mode '{mode}'. Use 'physical', 'cancel', or 'manual'."
-        )
-
-    # Build residual ABCD
-    ABCD_res = residual_abcd(ABCD, curv_in, curv_out)
+    # factorise curvatures and build residual ABCD matrix
+    ABCD_res, curv_in, curv_out = factorise_curv(ABCD, curv_in, curv_out, mode)
 
     # Build residual input field (if needed)
     if strip_input and curv_in != 0.0:
-        u_res_in = remove_curv(u_in, coords_in, lam, curv_in)
+        u_res_in = remove_curv(u_in, spec_in, lam, curv_in)
     else:
         u_res_in = u_in
 
     # Apply core LCT on residual ABCD
     u_res_out = lct_prop_basic(
         u_in=u_res_in,
-        spec_in=coords_in,
-        spec_out=coords_out,
+        spec_in=spec_in,
+        spec_out=spec_out,
         lam=lam,
         ABCD=ABCD_res,
     )
@@ -387,7 +377,7 @@ def lct_prop(
 
     # Re-apply output curvature to get physical field
     if curv_out != 0.0:
-        return apply_curv(u_res_out, coords_out, lam, curv_out)
+        return apply_curv(u_res_out, spec_out, lam, curv_out)
 
     return u_res_out
 
@@ -412,8 +402,11 @@ def lct_phase_parameter(x_in: Array, x_out: Array, lam: float, b):
 def lct_sampling_metrics(
     lam: float,
     ABCD: Array,
-    coords_in,
-    coords_out,
+    spec_in,
+    spec_out,
+    curv_in = None,
+    curv_out = None,
+    mode = None,
 ) -> dict:
     """
     LCT sampling diagnostics for arbitrary coordinate grids.
@@ -432,9 +425,9 @@ def lct_sampling_metrics(
         Wavelength [m].
     ABCD : Array, shape (2, 2)
         LCT matrix [[a, b], [c, d]].
-    coords_in : Array or (x_in, y_in)
+    spec_in : CoordSpec
         Input coordinates.
-    coords_out : Array or (x_out, y_out)
+    spec_out : CoordSpec
         Output coordinates.
 
     Returns
@@ -446,10 +439,14 @@ def lct_sampling_metrics(
           "p_in_y", "p_out_y",
         }
     """
+
+    if mode is not None:
+        ABCD, _, _ = factorise_curv(ABCD, curv_in, curv_out, mode)
+
     a, b, c, d = ABCD.flatten()
 
-    x_in, y_in = unpack_coords(coords_in)
-    x_out, y_out = unpack_coords(coords_out)
+    x_in, y_in = unpack_coord_spec(spec_in)
+    x_out, y_out = unpack_coord_spec(spec_out)
 
     dx_in_x = x_in[1] - x_in[0]
     dx_in_y = y_in[1] - y_in[0]

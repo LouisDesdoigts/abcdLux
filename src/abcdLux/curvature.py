@@ -18,7 +18,7 @@ import jax.numpy as np
 from jax import Array
 
 import dLux.utils as dlu
-from .coords import unpack_coords, unpack_size, unpack_scale
+from .coords import unpack_coords, unpack_coord_spec, unpack_size, unpack_scale
 
 
 # ---------------------------------------------------------------------
@@ -26,22 +26,27 @@ from .coords import unpack_coords, unpack_size, unpack_scale
 # ---------------------------------------------------------------------
 
 
-def r2_coords(coords: Array | tuple) -> Array:
+def r2_coords(spec_in: Array | tuple) -> Array:
     """
     Return r² = x² + y² on a separable grid.
 
     Parameters
     ----------
-    coords : Array or (x, y)
-        1D Array → x = y = coords
-        (x, y)   → explicit per-axis coordinates
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec). Typical examples:
+          - (N, d)           → square uniform grid
+          - ((Nx, Ny), (dx, dy))
+          - x                → 1D vector, symmetric x=y
+          - (x, y)           → explicit per-axis coords
+        The lengths implied by spec_in must be compatible with
+        u_in.shape; otherwise matrix multiplications will fail.
 
     Returns
     -------
     Array
         r² grid with shape (Ny, Nx) in (y, x) ordering.
     """
-    x, y = unpack_coords(coords)
+    x, y = unpack_coord_spec(spec_in)
     return (y**2)[:, None] + (x**2)[None, :]
 
 
@@ -266,6 +271,73 @@ def propagate_curv(ABCD: Array, curv_in: float | Array) -> Array:
     a, b, c, d = ABCD.flatten()
     return (c + d * curv_in) / (a + b * curv_in)
 
+def factorise_curv(
+    ABCD: Array, 
+    curv_in: float | Array, 
+    curv_out: float | Array, 
+    mode: str = 'physical'
+) -> tuple:
+    """
+    Factorise input and output curvatures.
+
+    Modes
+    -----
+    mode = "physical"
+        Treat curv_in as a physical input curvature 1/R_in. If curv_in
+        is None, assume a flat wavefront (curv_in = 0). The output
+        curvature is then propagated via:
+
+            curv_out = propagate_curv(ABCD, curv_in).
+
+    mode = "cancel"
+        Ignore any user-supplied curvatures and choose:
+
+            curv_in  = -a / b,
+            curv_out =  d / b,
+
+        so that the residual LCT has no quadratic phases (a_res = d_res = 0).
+        This maximises curvature sampling headroom, but the residual
+        field's phase no longer directly matches the physical wavefront.
+
+    mode = "manual"
+        Use the user-supplied curv_in and curv_out directly.
+
+    Parameters
+    ----------
+    ABCD : Array, shape (2, 2)
+        Physical ABCD matrix.
+    curv_in, curv_out : float or None
+        Input/output curvatures 1/R [1/m], depending on mode.
+    mode : {"physical", "cancel", "manual"}
+        Curvature handling strategy.
+
+    Returns
+    -------
+    Tuple
+        Factored ABCD matrix, and resulting input and output curvatures
+    """
+    a, b, c, d = ABCD.flatten()
+
+    # Decide curvatures
+    if mode == "physical":
+        if curv_in is None:
+            curv_in = 0.0
+        if curv_out is None:
+            curv_out = propagate_curv(ABCD, curv_in)
+    elif mode == "cancel":
+        curv_in, curv_out = residual_curv_cancel(ABCD)
+    elif mode == "manual":
+        if curv_in is None or curv_out is None:
+            raise ValueError("mode='manual' requires curv_in and curv_out.")
+    else:
+        raise ValueError(
+            f"Unknown mode '{mode}'. Use 'physical', 'cancel', or 'manual'."
+        )
+
+    # Build residual ABCD
+    ABCD_res = residual_abcd(ABCD, curv_in, curv_out)
+
+    return (ABCD_res, curv_in, curv_out)
 
 # ---------------------------------------------------------------------
 # Curvature sampling diagnostics
