@@ -58,10 +58,10 @@ def unpack_size(N: int | tuple[int, int]) -> tuple[int, int]:
     -------
     Nx, Ny : int
     """
-    if isinstance(N, int):
-        return int(N), int(N)
-    Nx, Ny = N
-    return int(Nx), int(Ny)
+    if isinstance(N, tuple):
+        Nx, Ny = N
+        return int(Nx), int(Ny)
+    return int(N), int(N)
 
 
 def unpack_scale(d: float | tuple) -> tuple[float, float]:
@@ -78,11 +78,11 @@ def unpack_scale(d: float | tuple) -> tuple[float, float]:
     -------
     dx, dy : float
     """
-    if isinstance(d, (int, float)):
-        val = float(d)
-        return val, val
-    dx, dy = d
-    return float(dx), float(dy)
+    if isinstance(d, tuple):
+        dx, dy = d
+        return float(dx), float(dy)
+    val = float(d)
+    return val, val    
 
 
 def unpack_coords(coords: Array | tuple) -> tuple[Array, Array]:
@@ -131,6 +131,17 @@ def _is_size_like(obj) -> bool:
         and all(isinstance(v, int) for v in obj)
     ):
         return True
+    if (
+        isinstance(obj, Array)
+        and obj.shape == ()
+    ):
+        return True
+    if (
+        isinstance(obj, tuple)
+        and len(obj) == 2
+        and all(isinstance(v, Array) and v.shape == () for v in obj)
+    ):
+        return True
     return False
 
 
@@ -141,6 +152,17 @@ def _is_scale_like(obj) -> bool:
         isinstance(obj, tuple)
         and len(obj) == 2
         and all(isinstance(v, (int, float)) for v in obj)
+    ):
+        return True
+    if (
+        isinstance(obj, Array)
+        and obj.shape == ()
+    ):
+        return True
+    if (
+        isinstance(obj, tuple)
+        and len(obj) == 2
+        and all(isinstance(v, Array) and v.shape == () for v in obj)
     ):
         return True
     return False
@@ -191,11 +213,12 @@ def unpack_coord_spec(spec: Array | tuple) -> tuple[Array, Array]:
             return x, y
 
         # Otherwise treat as explicit (x, y) coords
-        return unpack_coords(spec)
+        elif not _is_size_like(a) and not _is_scale_like(b):
+            return unpack_coords(spec)
 
     raise TypeError(
         "unpack_coord_spec: unsupported spec type. Expected Array, (x, y) "
-        "tuple, or (N, d) / ((Nx, Ny), (dx, dy)). Got type "
+        "tuple, or scalar tuple (N, d) / ((Nx, Ny), (dx, dy)). Got type "
         f"{type(spec)} with value {spec}."
     )
 
