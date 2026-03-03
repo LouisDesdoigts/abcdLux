@@ -339,6 +339,32 @@ def factorise_curv(
 
     return (ABCD_res, curv_in, curv_out)
 
+
+# ---------------------------------------------------------------------
+# Curvature factors for different propagations
+# ---------------------------------------------------------------------
+def lct_1ft_curv(
+    ABCD: Array,
+) -> tuple:
+    a, b, c, d = ABCD.flatten()
+
+    in_curv = a/b
+    out_curv = d/b
+
+    return in_curv, out_curv
+
+def lct_2ft_curv(
+    ABCD: Array,
+) -> tuple:
+    
+    a, b, c, d = ABCD.flatten()
+    fourier_curv = -b/a # note that: when using "apply_curv" function in the fourier
+                        # domain you want lam to actually be inverse: 1/lam.
+                        # perhaps I will modify that function for Fourier bool = False something like that.
+    out_curv = c/a
+
+    return fourier_curv, out_curv
+
 # ---------------------------------------------------------------------
 # Curvature sampling diagnostics
 # ---------------------------------------------------------------------
@@ -366,7 +392,7 @@ def curvature_sampling_parameter(
     This function returns
 
         p_curv = π / Δφ_max
-               = λ / (2π |curv| X dx),
+               = λ / (2 |curv| X dx),
 
     so that p_curv >= 1 corresponds to Nyquist sampling of that curvature
     on the given grid.
@@ -389,6 +415,5 @@ def curvature_sampling_parameter(
     """
     X = 0.5 * (x[-1] - x[0])
     dx = x[1] - x[0]
-    factor = lam / (2.0 * np.pi)
-    denom = np.abs(curv) * X * dx + eps
-    return factor / denom
+    denom = 2 * np.abs(curv) * X * dx + eps
+    return lam / denom
