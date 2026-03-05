@@ -278,6 +278,71 @@ def lct_prop_basic(
     )
     return lct_kernel_prop(u_in, pre, Kx, Ky, post, pref, scale, apply_out_curv)
 
+# ---------------------------------------------------------------------
+# 2-FT Frequency Spec Generator
+# ---------------------------------------------------------------------
+
+def lct_2ft_spec_freq(
+    spec_in: Array | tuple,
+    freq_factor: float = 2.0
+) -> tuple:
+    """
+    Construct the intermediate Fourier-grid specification for the 2-FT LCT.
+
+    The 2-FT factorisation uses an explicit spatial-frequency grid
+    (fx, fy) for the intermediate Fourier-plane quadratic phase. This
+    helper builds a frequency-grid CoordSpec from the input sampling,
+    extending beyond the strict Nyquist sampling by an oversampling
+    factor to reduce wrap-around / aliasing artefacts.
+
+    Parameters
+    ----------
+    spec_in : Array or tuple
+        Input grid specification in CoordSpec conventions.
+    freq_factor : float, optional
+        Oversampling factor applied to the Fourier grid relative to the
+        Nyquist frequency implied by the input sampling. Values > 1
+        reduce aliasing at the cost of larger intermediate arrays.
+        Default is 2.0.
+
+    Returns
+    -------
+    spec_freq : tuple
+        Frequency-grid specification in CoordSpec conventions:
+        ``((Nfx, Nfy), (dfx, dfy))`` where:
+        - Nfx, Nfy are the number of frequency samples in x and y,
+        - dfx, dfy are the frequency spacings in cycles per metre [1/m].
+
+    Notes
+    -----
+    - The grid spans approximately [-f_Nyq, +f_Nyq] in each axis, with
+      spacing reduced by `freq_factor`, increasing N accordingly.
+    - This function does not validate downstream sampling of the
+      Fourier-plane chirp; it only defines the intermediate grid size.
+    """
+    
+    x_in, y_in = unpack_coord_spec(spec_in)
+
+    Nx_in = x_in.shape[0]
+    Ny_in = y_in.shape[0]
+
+    dx_in = x_in[1] - x_in[0]
+    dy_in = y_in[1] - y_in[0]
+
+    # Nyquist sampling the grid
+    fnyq_x = 1.0 / (2.0 * dx_in)
+    fnyq_y = 1.0 / (2.0 * dy_in) 
+
+    dfx = 1.0 / (Nx_in*dx_in * freq_factor) # to not have annoying aliasing
+    dfy = 1.0 / (Ny_in*dy_in * freq_factor)
+
+    Nfx = int(np.ceil(2*fnyq_x/dfx + 1))
+    Nfy = int(np.ceil(2*fnyq_y/dfy + 1))
+
+    spec_freq = ((Nfx, Nfy), (dfx, dfy))
+
+    return spec_freq
+
 
 # ---------------------------------------------------------------------
 # 2-FT LCT Method Kernel Builder
@@ -287,9 +352,9 @@ def lct_prop_basic(
 def lct_2ft_kernels(
     spec_in: Array | tuple,
     spec_out: Array | tuple,
+    spec_freq: Array | tuple,
     lam: float,
     ABCD: Array,
-    freq_factor: float = 2.0
 ) -> tuple:
     """
     Build kernels for the 2-FT factorisation of the LCT.
@@ -309,6 +374,10 @@ def lct_2ft_kernels(
         Input grid specification (CoordSpec conventions).
     spec_out : Array or tuple
         Output grid specification (CoordSpec conventions).
+    spec_freq : Array or tuple
+        Intermediate frequency-grid specification (CoordSpec conventions),
+        for example produced by `lct_2ft_spec_freq(spec_in, ...)`.
+        This defines the sampling of the Fourier-plane chirp.
     lam : float
         Wavelength [m].
     ABCD : Array, shape (2, 2)
@@ -349,38 +418,24 @@ def lct_2ft_kernels(
 
     x_in, y_in = unpack_coord_spec(spec_in)
     x_out, y_out = unpack_coord_spec(spec_out)
-
-    Nx_in = x_in.shape[0]
-    Ny_in = y_in.shape[0]
+    x_freq, y_freq = unpack_coord_spec(spec_freq)
 
     dx_in = x_in[1] - x_in[0]
     dy_in = y_in[1] - y_in[0]
-
     dx_out = x_out[1] - x_out[0]
     dy_out = y_out[1] - y_out[0]
+    dx_freq = x_freq[1] - x_freq[0]
+    dy_freq = y_freq[1] - y_freq[0]
 
-    # Nyquist sampling the grid
-    fnyq_x = 1.0 / (2.0 * dx_in)
-    fnyq_y = 1.0 / (2.0 * dy_in) 
-
-    dfx = 1.0 / (Nx_in*dx_in * freq_factor) # to not have annoying aliasing
-    dfy = 1.0 / (Ny_in*dy_in * freq_factor)
-
-    Nfx = int(np.ceil(2*fnyq_x/dfx + 1))
-    Nfy = int(np.ceil(2*fnyq_y/dfy + 1)) # this will probably break some jit.. but probably doesnt matter I think maybe
-
-    fx = np.linspace(-fnyq_x, fnyq_x, Nfx)
-    fy = np.linspace(-fnyq_y, fnyq_y, Nfy)
-
-    FX, FY = np.meshgrid(fx, fy, indexing="xy")
+    r2_freq = r2_coords(spec_freq)
 
     # Fourier-plane LCT chirp
-    H = np.exp(-1j * np.pi * (lam * b / a) * (FX**2 + FY**2)) 
+    H = np.exp(-1j * np.pi * (lam * b / a) * (r2_freq)) 
     
     # Include physical Riemann weights dx,dy here.
     Kx_f, Ky_f = mft_kernels(
-        spec_in=(x_in, y_in),
-        spec_out=(fx, fy),
+        spec_in=spec_in,
+        spec_out=spec_freq,
         alpha=-2.0 * np.pi,
         weight=(dx_in, dy_in),
     )
@@ -388,14 +443,14 @@ def lct_2ft_kernels(
     # Inverse MFT: (fx,fy) -> (x/A, y/A)
     # Include physical Riemann weights dfx,dfy here.
     Kx_i, Ky_i = mft_kernels(
-        spec_in=(fx, fy),
+        spec_in=spec_freq,
         spec_out=(x_out/a, y_out/a),
         alpha=2.0 * np.pi,
-        weight=(dfx, dfy),
+        weight=(dx_freq, dy_freq),
     )
 
     # output chirp
-    r2_out = r2_coords((x_out, y_out))
+    r2_out = r2_coords(spec_out)
 
     post = np.exp(1j * np.pi * c * r2_out / (lam * a)) # could also use "quad_phase" here?
 
@@ -465,7 +520,7 @@ def lct_2ft_kernel_prop(
     - This function assumes all kernels were constructed consistently
       using `lct_2ft_kernels`.
     - No sampling checks are performed; aliasing control depends on the
-      chosen freq_factor during kernel construction.
+      chosen spec_freq during kernel construction.
     """
     u_f = mft(u_in, Kx_f, Ky_f) # go into Fourier domain
 
@@ -488,9 +543,9 @@ def lct_prop_2ft(
     u_in: Array,
     spec_in: Array | tuple,
     spec_out: Array | tuple,
+    spec_freq: Array | tuple,
     lam: float,
     ABCD: Array,
-    freq_factor: float = 2.0,
     apply_out_curv: bool = True,
 ) -> Array:
     """
@@ -511,14 +566,15 @@ def lct_prop_2ft(
         Input grid specification (CoordSpec conventions).
     spec_out : Array or tuple
         Output grid specification (CoordSpec conventions).
+    spec_freq : Array or tuple
+        Intermediate frequency-grid specification (CoordSpec conventions),
+        for example produced by `lct_2ft_spec_freq(spec_in, ...)`.
+        This defines the sampling of the Fourier-plane chirp.
     lam : float
         Wavelength [m].
     ABCD : Array, shape (2, 2)
         Ray-transfer matrix for the propagation segment.
         This method assumes a ≠ 0.
-    freq_factor : float, optional
-        Oversampling factor for the intermediate Fourier grid.
-        Larger values reduce aliasing but increase memory use.
     apply_out_curv : bool, optional
         Whether to apply the output quadratic phase term.
 
@@ -539,9 +595,9 @@ def lct_prop_2ft(
     Kx_f, Ky_f, H, Kx_i, Ky_i, post, pref, scale = lct_2ft_kernels(
         spec_in=spec_in,
         spec_out=spec_out,
+        spec_freq=spec_freq,
         lam=lam,
         ABCD=ABCD,
-        freq_factor=freq_factor
     ) # Not sure if this is the best way to do it but it makes sense for now.
 
     u_out = lct_2ft_kernel_prop(
@@ -803,7 +859,7 @@ def lct_2ft_sampling_metrics(
     ABCD: Array,
     spec_in: Array | tuple,
     spec_out: Array | tuple,
-    freq_factor: float = 2.0,
+    spec_freq: Array | tuple,
 ) -> dict:
     """
     Sampling diagnostics for the 2-FT LCT factorisation.
@@ -849,9 +905,8 @@ def lct_2ft_sampling_metrics(
         Input spatial grid specification.
     spec_out : CoordSpec
         Output spatial grid specification.
-    freq_factor : float, optional
-        Oversampling factor used when constructing the intermediate Fourier
-        grid. Larger values reduce aliasing at the cost of increased memory.
+    spec_freq: CoordSpec
+        Frequency spatial grid specification.
 
     Returns
     -------
@@ -878,29 +933,12 @@ def lct_2ft_sampling_metrics(
     x_in, y_in = unpack_coord_spec(spec_in)
     x_out, y_out = unpack_coord_spec(spec_out)
 
-    Nx_in = x_in.shape[0]
-    Ny_in = y_in.shape[0]
-
-    dx_in = x_in[1] - x_in[0]
-    dy_in = y_in[1] - y_in[0]
-
-    # Nyquist sampling the grid
-    fnyq_x = 1.0 / (2.0 * dx_in)
-    fnyq_y = 1.0 / (2.0 * dy_in) 
-
-    dfx = 1.0 / (Nx_in*dx_in * freq_factor) # to not have annoying aliasing
-    dfy = 1.0 / (Ny_in*dy_in * freq_factor)
-
-    Nfx = int(np.ceil(2*fnyq_x/dfx + 1))
-    Nfy = int(np.ceil(2*fnyq_y/dfy + 1)) # this will probably break some jit.. but probably doesnt matter I think maybe
-
-    fx = np.linspace(-fnyq_x, fnyq_x, Nfx)
-    fy = np.linspace(-fnyq_y, fnyq_y, Nfy)
+    x_freq, y_freq = unpack_coord_spec(spec_freq)
 
     alpha_f = -2.0 * np.pi
 
-    s_f_x = mft_sampling_parameter(x_in, fx, alpha_f)
-    s_f_y = mft_sampling_parameter(y_in, fy, alpha_f)
+    s_f_x = mft_sampling_parameter(x_in, x_freq, alpha_f)
+    s_f_y = mft_sampling_parameter(y_in, y_freq, alpha_f)
 
     # Now the curvature in the frequency domain
     # Basically we have a curvature given by -b/a
@@ -909,14 +947,14 @@ def lct_2ft_sampling_metrics(
 
     curv_f = -b/a
 
-    p_f_x = curvature_sampling_parameter(fx, 1/lam, curv_f)
-    p_f_y = curvature_sampling_parameter(fy, 1/lam, curv_f)
+    p_f_x = curvature_sampling_parameter(x_freq, 1/lam, curv_f)
+    p_f_y = curvature_sampling_parameter(y_freq, 1/lam, curv_f)
 
     # Now the sampling of the inverse fourier transform
     alpha_i = 2.0 * np.pi
 
-    s_i_x = mft_sampling_parameter(fx, x_out, alpha_i)
-    s_i_y = mft_sampling_parameter(fy, y_out, alpha_i)
+    s_i_x = mft_sampling_parameter(x_freq, x_out, alpha_i)
+    s_i_y = mft_sampling_parameter(y_freq, y_out, alpha_i)
 
     # now the sampling of the final chirp
     curv_out = c/a
