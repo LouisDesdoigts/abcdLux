@@ -383,10 +383,6 @@ def lct_2ft_kernels(
     ABCD : Array, shape (2, 2)
         Ray-transfer matrix [[a, b], [c, d]].
         This implementation assumes a ≠ 0.
-    freq_factor : float, optional
-        Oversampling factor applied to the Fourier grid relative to the
-        Nyquist frequency of the input grid. Values > 1 reduce aliasing
-        at the cost of larger intermediate arrays.
 
     Returns
     -------
@@ -405,9 +401,6 @@ def lct_2ft_kernels(
 
     Notes
     -----
-    - The Fourier grid is constructed explicitly from the Nyquist limit
-      of the input sampling and extended by freq_factor to reduce
-      wrap-around artefacts.
     - This factorisation is often numerically advantageous when the
       Fourier-domain quadratic phase is easier to sample than the
       spatial-domain chirps in the basic Collins form.
@@ -555,7 +548,7 @@ def lct_prop_2ft(
     described in the Fienup (2024) tutorial. This provides an
     alternative to `lct_prop_basic`, expressing the transform as:
 
-        FT → quadratic phase (frequency domain) → inverse FT
+        MFT → quadratic phase (frequency domain) → inverse MFT
         → output chirp.
 
     Parameters
@@ -615,6 +608,255 @@ def lct_prop_2ft(
 
     return u_out
 
+# ---------------------------------------------------------------------
+# 2-FT LCT: FFT --> MFT propagator
+# ---------------------------------------------------------------------
+
+# ---------------------------------------------------------------------
+# Generating kernels
+# ---------------------------------------------------------------------
+
+
+def lct_2ft_fft_kernels(
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
+    lam: float,
+    ABCD: Array,
+) -> tuple:
+    """
+    Build kernels for the FFT --> MFT factorisation of the LCT.
+
+    This implements a mixed two-transform decomposition of the
+    Linear Canonical Transform, where the forward transform from the
+    input plane to the Fourier plane is performed with a discrete FFT,
+    and the return from the Fourier plane to the output plane is
+    performed with an MFT. The factorisation is:
+
+        FFT  →  quadratic phase in frequency  →  inverse MFT  →  output chirp
+
+    The intermediate Fourier-domain quadratic phase corresponds to the
+    LCT kernel expressed in spatial-frequency coordinates, with the
+    Fourier grid fixed by the native FFT frequencies of the input grid.
+
+    Parameters
+    ----------
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec conventions).
+    spec_out : Array or tuple
+        Output grid specification (CoordSpec conventions).
+    lam : float
+        Wavelength [m].
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix [[a, b], [c, d]].
+        This implementation assumes a ≠ 0.
+
+    Returns
+    -------
+    H : Array
+        Fourier-plane quadratic phase
+        exp[-i π (λ b / a)(fx² + fy²)] evaluated on the FFT frequency grid.
+    Kx_i, Ky_i : Array
+        Inverse MFT kernels mapping (fx, fy) → (x_out / a, y_out / a).
+    post : Array
+        Output-plane quadratic phase exp[i π c r'^2 / (λ a)].
+    pref : float
+        Overall scalar prefactor 1 / a (global phase omitted).
+    scale : float
+        Pixel-scale ratio for discrete energy normalisation.
+
+    Notes
+    -----
+    - Unlike `lct_2ft_kernels`, this routine does not require an explicit
+      intermediate frequency-grid specification. The Fourier grid is set
+      directly by the FFT sampling implied by `spec_in`.
+    - This can be more efficient than a forward MFT when the input grid is
+      uniformly sampled and the FFT frequency sampling is adequate for the
+      Fourier-plane chirp.
+    - If a ≈ 0 the transform becomes ill-conditioned in this form and
+      the standard Collins (b-based) factorisation should be used.
+    """
+    
+    a, b, c, _ = ABCD.flatten()
+    
+    x_in, y_in = unpack_coord_spec(spec_in)
+    x_out, y_out = unpack_coord_spec(spec_out)
+
+    dx_in = x_in[1] - x_in[0]
+    dy_in = y_in[1] - y_in[0]
+    dx_out = x_out[1] - x_out[0]
+    dy_out = y_out[1] - y_out[0]
+
+    Nx_in = x_in.shape[0]
+    Ny_in = y_in.shape[0]
+
+    fx = np.fft.fftshift(np.fft.fftfreq(Nx_in, d=dx_in))
+    fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
+    spec_freq = (fx, fy)
+
+    dfx = fx[1] - fx[0]
+    dfy = fy[1] - fy[0]
+
+    r2_freq = r2_coords(spec_freq)
+    H = np.exp(-1j * np.pi * (lam * b / a) * r2_freq)
+
+    Kx_i, Ky_i = mft_kernels(
+        spec_in=spec_freq,
+        spec_out=(x_out / a, y_out / a),
+        alpha=2.0 * np.pi,
+        weight=(dx_in * dfx, dy_in * dfy), # for scaling with FFT
+    )
+
+    r2_out = r2_coords(spec_out)
+    post = np.exp(1j * np.pi * c * r2_out / (lam * a))
+
+    pref = 1 / a
+    scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
+    
+    return H, Kx_i, Ky_i, post, pref, scale
+
+# ---------------------------------------------------------------------
+# Cached application
+# ---------------------------------------------------------------------
+
+def lct_2ft_fft_kernel_prop(
+    u_in: Array,
+    H: Array, # Fourier domain chirp
+    Kx_i: Array,
+    Ky_i: Array,
+    post: Array, # Output chirp
+    pref: float,
+    scale: float,
+    apply_out_curv: bool = True, 
+) -> Array:
+    """
+    Apply a precomputed FFT --> MFT 2-FT LCT.
+
+    Implements the sequence:
+
+        u_f   = FFT[u_in]
+        u_fc  = u_f * H
+        u_out = MFT_inverse[u_fc]
+        result = pref * scale * post * u_out
+
+    Parameters
+    ----------
+    u_in : Array
+        Input complex field, shape (Ny_in, Nx_in).
+    H : Array
+        Fourier-domain quadratic phase.
+    Kx_i, Ky_i : Array
+        Inverse MFT kernels mapping the FFT frequency grid to the scaled
+        output coordinates.
+    post : Array
+        Output-plane quadratic phase.
+    pref : float
+        Scalar prefactor (1 / a in this implementation).
+    scale : float
+        Pixel-scale ratio for discrete normalisation.
+    apply_out_curv : bool, optional
+        If True, applies the output quadratic phase `post`. If False,
+        returns the field prior to this curvature term.
+
+    Returns
+    -------
+    Array
+        Output field on the grid defined by `spec_out`.
+
+    Notes
+    -----
+    - This function assumes all kernels were constructed consistently
+      using `lct_2ft_fft_kernels`.
+    - The forward transform uses the native FFT frequency sampling of
+      the input grid, so aliasing control depends on whether that FFT
+      grid is sufficient for the Fourier-plane chirp.
+    - The FFT is applied with `ifftshift -> fft2 -> fftshift` ordering so
+      that the field and frequency grids remain centred in CoordSpec form.
+    """
+    u_f = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(u_in)))
+    u_fc = u_f * H
+    u_2ft = mft(u_fc, Kx_i, Ky_i)
+
+    if apply_out_curv:
+        return pref * scale * post * u_2ft
+    else:
+        return pref * scale * u_2ft
+    
+# ---------------------------------------------------------------------
+# High-level 2-FT FFT --> MFT LCT application
+# ---------------------------------------------------------------------
+
+def lct_prop_2ft_fft(
+    u_in: Array,
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
+    lam: float,
+    ABCD: Array,
+    apply_out_curv: bool = True,
+) -> Array:
+    """
+    High-level 2-FT Linear Canonical Transform (FFT --> MFT version).
+
+    Performs an LCT using a mixed two-transform factorisation, in which
+    the forward transform to the Fourier plane is evaluated with an FFT
+    and the return to the output plane is evaluated with an MFT. This
+    provides an alternative to `lct_prop_basic`, expressing the
+    transform as:
+
+        FFT → quadratic phase (frequency domain) → inverse MFT
+        → output chirp.
+
+    Parameters
+    ----------
+    u_in : Array
+        Input field, shape (Ny_in, Nx_in).
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec conventions).
+    spec_out : Array or tuple
+        Output grid specification (CoordSpec conventions).
+    lam : float
+        Wavelength [m].
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix for the propagation segment.
+        This method assumes a ≠ 0.
+    apply_out_curv : bool, optional
+        Whether to apply the output quadratic phase term.
+
+    Returns
+    -------
+    Array
+        Output field on the grid defined by `spec_out`.
+
+    Notes
+    -----
+    - Compared to the basic Collins implementation, this factorisation
+      moves the dominant quadratic phase into the Fourier domain, which
+      can be advantageous for certain sampling regimes.
+    - Compared to `lct_prop_2ft`, this version fixes the intermediate
+      Fourier grid to the native FFT frequencies of the input sampling,
+      avoiding the need for an explicit `spec_freq`.
+    - No automatic validation of LCT sampling conditions is performed.
+      Users should verify that both the FFT frequency grid and the
+      output-plane sampling are adequate for their chosen ABCD segment.
+    """
+    H, Kx_i, Ky_i, post, pref, scale = lct_2ft_fft_kernels(
+        spec_in=spec_in,
+        spec_out=spec_out,
+        lam=lam,
+        ABCD=ABCD,
+    ) 
+
+    u_out = lct_2ft_fft_kernel_prop(
+        u_in=u_in,
+        H=H,
+        Kx_i=Kx_i,
+        Ky_i=Ky_i,
+        post=post,
+        pref=pref,
+        scale=scale,
+        apply_out_curv=apply_out_curv
+    )
+
+    return u_out
 
 # ---------------------------------------------------------------------
 # Residual LCT: curvature factoring + high-level interface
@@ -972,3 +1214,57 @@ def lct_2ft_sampling_metrics(
         "p_out_x": p_out_x,
         "p_out_y": p_out_y,
     }
+
+# Building the FFT coord spec to be used in the sampling metrics
+# Useful in running lct_2ft_sampling_metrics for the FFT version
+def lct_2ft_fft_spec_freq(
+    spec_in: Array | tuple,
+) -> tuple:
+    """
+    Construct the FFT frequency-grid specification for the 2-FT FFT method.
+
+    Generates the spatial-frequency coordinate specification corresponding
+    to the native FFT frequencies of the input grid. This grid is used as
+    the intermediate Fourier plane in the FFT → MFT implementation of the
+    two-Fourier-transform LCT factorisation.
+
+    The returned coordinates follow the same centred convention used by
+    the propagation routines:
+
+        fx = fftshift(fftfreq(Nx, dx))
+        fy = fftshift(fftfreq(Ny, dy))
+
+    Parameters
+    ----------
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec conventions). The coordinate
+        spacing and array lengths determine the FFT frequency sampling.
+
+    Returns
+    -------
+    tuple
+        Frequency-grid specification `(fx, fy)` compatible with the
+        CoordSpec convention, representing the spatial-frequency
+        coordinates associated with the FFT of the input grid.
+
+    Notes
+    -----
+    - This helper is primarily intended for use with
+      `lct_2ft_sampling_metrics` when evaluating sampling diagnostics for
+      the FFT → MFT propagator.
+    - The resulting grid corresponds exactly to the discrete frequencies
+      produced by `fftshift(fft2(ifftshift(...)))`.
+    """
+    x_in, y_in = unpack_coord_spec(spec_in)
+
+    dx_in = x_in[1] - x_in[0]
+    dy_in = y_in[1] - y_in[0]
+
+    Nx_in = x_in.shape[0]
+    Ny_in = y_in.shape[0]
+
+    fx = np.fft.fftshift(np.fft.fftfreq(Nx_in, d=dx_in))
+    fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
+    spec_freq = (fx, fy)
+
+    return spec_freq
