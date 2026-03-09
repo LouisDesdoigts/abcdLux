@@ -38,6 +38,7 @@ checks are enforced here.
 from __future__ import annotations
 from jax import Array
 import dLux.utils as dlu
+import jax.numpy as np
 
 
 # ---------------------------------------------------------------------
@@ -174,13 +175,20 @@ def unpack_coord_spec(spec: Array | tuple) -> tuple[Array, Array]:
 
     Supported forms
     ---------------
-    1) Uniform centred grid:
+    1) Uniform centred/offset grid:
 
          spec = (N, d)
          spec = ((Nx, Ny), (dx, dy))
+         spec = (N, d, x0)
+         spec = ((Nx, Ny), (dx, dy), (x0, y0))
 
-       where N is int or (int, int), and d is float/int or (float/int, float/int).
-       We generate centred coords via dLux.utils.nd_coords for each axis.
+       where:
+       - N is int or (int, int)
+       - d is float/int or (float/int, float/int)
+       - x0/y0 give the coordinate of the grid centre
+
+       Coordinates are generated via `dLux.utils.nd_coords` and shifted by
+       the specified centre offset.
 
     2) Single 1D coordinate vector:
 
@@ -190,36 +198,53 @@ def unpack_coord_spec(spec: Array | tuple) -> tuple[Array, Array]:
 
     3) Explicit per-axis coordinates:
 
-         spec = (x, y)    # tuple of 1D Arrays.
+         spec = (x, y)    # tuple of 1D Arrays
 
     Returns
     -------
     x, y : Array
         1D coordinate vectors along x and y.
     """
-    # Case 2/3: explicit arrays
+    # Case 2: single explicit 1D coordinate vector
     if isinstance(spec, Array):
         return unpack_coords(spec)
 
-    if isinstance(spec, tuple) and len(spec) == 2:
-        a, b = spec
+    if isinstance(spec, tuple):
+        # ------------------------------------------------------------------
+        # Uniform grid specs
+        # ------------------------------------------------------------------
+        if len(spec) == 2:
+            a, b = spec
 
-        # Uniform grid spec: (N, d)
-        if _is_size_like(a) and _is_scale_like(b):
-            Nx, Ny = unpack_size(a)
-            dx, dy = unpack_scale(b)
-            x = dlu.nd_coords(Nx, dx)
-            y = dlu.nd_coords(Ny, dy)
-            return x, y
+            if _is_size_like(a) and _is_scale_like(b):
+                Nx, Ny = unpack_size(a)
+                dx, dy = unpack_scale(b)
 
-        # Otherwise treat as explicit (x, y) coords
-        elif not _is_size_like(a) and not _is_scale_like(b):
-            return unpack_coords(spec)
+                x = dlu.nd_coords(Nx, dx)
+                y = dlu.nd_coords(Ny, dy)
+                return x, y
+
+            # Otherwise treat as explicit (x, y) coords
+            elif not _is_size_like(a) and not _is_scale_like(b):
+                return unpack_coords(spec)
+
+        elif len(spec) == 3:
+            a, b, c = spec
+
+            if _is_size_like(a) and _is_scale_like(b) and _is_scale_like(c):
+                Nx, Ny = unpack_size(a)
+                dx, dy = unpack_scale(b)
+                x0, y0 = unpack_scale(c)
+
+                x = dlu.nd_coords(Nx, dx) + x0
+                y = dlu.nd_coords(Ny, dy) + y0
+                return x, y
 
     raise TypeError(
         "unpack_coord_spec: unsupported spec type. Expected Array, (x, y) "
-        "tuple, or scalar tuple (N, d) / ((Nx, Ny), (dx, dy)). Got type "
-        f"{type(spec)} with value {spec}."
+        "tuple, or scalar tuple (N, d), ((Nx, Ny), (dx, dy)), "
+        "(N, d, x0), or ((Nx, Ny), (dx, dy), (x0, y0)). "
+        f"Got type {type(spec)} with value {spec}."
     )
 
 
@@ -242,3 +267,110 @@ def unpack_coord_specs(
     x_in, y_in = unpack_coord_spec(spec_in)
     x_out, y_out = unpack_coord_spec(spec_out)
     return (x_in, y_in), (x_out, y_out)
+
+
+def pad_coords(
+    x: Array,
+    y: Array,
+    npad: int | tuple[int, int],
+) -> tuple[Array, Array]:
+    """
+    Symmetrically pad 1D coordinate vectors to larger sizes.
+
+    The padded coordinates preserve:
+    - the original pixel spacing
+    - the original grid centre
+
+    Parameters
+    ----------
+    x, y : Array
+        1D coordinate vectors.
+    npad : int or tuple[int, int]
+        Target padded size. If scalar, the same size is used for both axes.
+    check_uniform : bool, optional
+        If True, verify that x and y are uniformly spaced.
+
+    Returns
+    -------
+    x_pad, y_pad : Array
+        Padded 1D coordinate vectors.
+    """
+    Nx_pad, Ny_pad = unpack_size(npad)
+
+    Nx_in = x.shape[0]
+    Ny_in = y.shape[0]
+
+    if Nx_pad < Nx_in or Ny_pad < Ny_in:
+        raise ValueError(
+            f"Target padded size {(Nx_pad, Ny_pad)} must be >= input size {(Nx_in, Ny_in)}."
+        )
+
+    if (Nx_pad % 2) != (Nx_in % 2):
+        raise ValueError(
+            f"x-axis parity mismatch: input Nx={Nx_in}, padded Nx={Nx_pad}. "
+            "Symmetric padding requires even->even or odd->odd."
+        )
+
+    if (Ny_pad % 2) != (Ny_in % 2):
+        raise ValueError(
+            f"y-axis parity mismatch: input Ny={Ny_in}, padded Ny={Ny_pad}. "
+            "Symmetric padding requires even->even or odd->odd."
+        )
+
+    dx = x[1] - x[0]
+    dy = y[1] - y[0]
+
+    xc = 0.5 * (x[0] + x[-1])
+    yc = 0.5 * (y[0] + y[-1])
+
+    x_pad = dlu.nd_coords(Nx_pad, dx) + xc
+    y_pad = dlu.nd_coords(Ny_pad, dy) + yc
+
+    return x_pad, y_pad
+
+
+def pad_to(array: Array, npixels: int | tuple[int, int]) -> Array:
+    """
+    Zero-pad a 2D array of shape (Ny, Nx) to (Ny_pad, Nx_pad).
+
+    Padding is symmetric about the grid centre, so input and output sizes
+    must have matching parity along each axis (even→even or odd→odd).
+
+    Parameters
+    ----------
+    array : Array
+        Input array of shape (Ny, Nx).
+    npixels : int or tuple[int, int]
+        Target size (Nx_pad, Ny_pad). If scalar, both axes are padded
+        to the same size.
+
+    Returns
+    -------
+    Array
+        Padded array of shape (Nx_pad, Ny_pad).
+    """
+    Nx_pad, Ny_pad = unpack_size(npixels)
+
+    Ny_in, Nx_in = array.shape
+
+    if Nx_pad < Nx_in or Ny_pad < Ny_in:
+        raise ValueError(
+            f"Target size {(Nx_pad, Ny_pad)} must be >= input size {(Nx_in, Ny_in)}."
+        )
+
+    if (Nx_in % 2) != (Nx_pad % 2):
+        raise ValueError(
+            f"x parity mismatch: Nx_in={Nx_in}, Nx_pad={Nx_pad}. "
+            "Only even→even or odd→odd padding allowed."
+        )
+
+    if (Ny_in % 2) != (Ny_pad % 2):
+        raise ValueError(
+            f"y parity mismatch: Ny_in={Ny_in}, Ny_pad={Ny_pad}. "
+            "Only even→even or odd→odd padding allowed."
+        )
+
+    px = (Nx_pad - Nx_in) // 2
+    py = (Ny_pad - Ny_in) // 2
+
+    return np.pad(array, ((py, py), (px, px)))
