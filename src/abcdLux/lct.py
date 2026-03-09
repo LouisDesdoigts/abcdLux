@@ -44,6 +44,8 @@ from jax import Array
 from .coords import (
     unpack_coord_spec,
     unpack_coords,
+    pad_coords,
+    pad_to,
 )
 from .curvature import (
     r2_coords,
@@ -622,6 +624,7 @@ def lct_2ft_fft_kernels(
     spec_out: Array | tuple,
     lam: float,
     ABCD: Array,
+    npad: int | tuple[int, int] | None = None,
 ) -> tuple:
     """
     Build kernels for the FFT --> MFT factorisation of the LCT.
@@ -681,13 +684,19 @@ def lct_2ft_fft_kernels(
     x_in, y_in = unpack_coord_spec(spec_in)
     x_out, y_out = unpack_coord_spec(spec_out)
 
-    dx_in = x_in[1] - x_in[0]
-    dy_in = y_in[1] - y_in[0]
+    # Padding factor of the input coordinates.
+    if npad is not None:
+        x_fft, y_fft = pad_coords(x_in, y_in, npad)
+    else:
+        x_fft, y_fft = x_in, y_in
+
+    dx_in = x_fft[1] - x_fft[0]
+    dy_in = y_fft[1] - y_fft[0]
     dx_out = x_out[1] - x_out[0]
     dy_out = y_out[1] - y_out[0]
 
-    Nx_in = x_in.shape[0]
-    Ny_in = y_in.shape[0]
+    Nx_in = x_fft.shape[0]
+    Ny_in = y_fft.shape[0]
 
     fx = np.fft.fftshift(np.fft.fftfreq(Nx_in, d=dx_in))
     fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
@@ -697,7 +706,15 @@ def lct_2ft_fft_kernels(
     dfy = fy[1] - fy[0]
 
     r2_freq = r2_coords(spec_freq)
-    H = np.exp(-1j * np.pi * (lam * b / a) * r2_freq)
+
+    # Quadratic phase kernel: Also include offset shifted FFT!!
+    # construct grid
+    # I'm 99.9% sure this is the correct way to do this.
+    # otherwise you cook yourself with an incorrect/uncentered fourier transform.
+    FX, FY = np.meshgrid(fx, fy, indexing='xy')
+    fft_offset = np.exp(-2j * np.pi * (FX * x_fft[0] + FY * y_fft[0]))
+
+    H = np.exp(-1j * np.pi * (lam * b / a) * r2_freq) * fft_offset
 
     Kx_i, Ky_i = mft_kernels(
         spec_in=spec_freq,
@@ -719,7 +736,7 @@ def lct_2ft_fft_kernels(
 # ---------------------------------------------------------------------
 
 def lct_2ft_fft_kernel_prop(
-    u_in: Array,
+    u_pad: Array,
     H: Array, # Fourier domain chirp
     Kx_i: Array,
     Ky_i: Array,
@@ -772,7 +789,7 @@ def lct_2ft_fft_kernel_prop(
     - The FFT is applied with `ifftshift -> fft2 -> fftshift` ordering so
       that the field and frequency grids remain centred in CoordSpec form.
     """
-    u_f = np.fft.fftshift(np.fft.fft2(np.fft.ifftshift(u_in)))
+    u_f = np.fft.fftshift(np.fft.fft2(u_pad))
     u_fc = u_f * H
     u_2ft = mft(u_fc, Kx_i, Ky_i)
 
@@ -791,6 +808,7 @@ def lct_prop_2ft_fft(
     spec_out: Array | tuple,
     lam: float,
     ABCD: Array,
+    npad: int | tuple[int, int] | None = None,
     apply_out_curv: bool = True,
 ) -> Array:
     """
@@ -843,10 +861,14 @@ def lct_prop_2ft_fft(
         spec_out=spec_out,
         lam=lam,
         ABCD=ABCD,
+        npad=npad,
     ) 
 
+    # Let us pad the actual field in the propagator.
+    u_pad = pad_to(u_in, npad)
+
     u_out = lct_2ft_fft_kernel_prop(
-        u_in=u_in,
+        u_pad=u_pad,
         H=H,
         Kx_i=Kx_i,
         Ky_i=Ky_i,
