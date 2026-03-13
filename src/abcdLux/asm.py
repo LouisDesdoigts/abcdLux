@@ -610,12 +610,6 @@ def asm_prop_mft(
 
     Notes
     -----
-    - Compared to the basic Collins implementation, this factorisation
-      moves the dominant quadratic phase into the Fourier domain, which
-      can be advantageous for certain sampling regimes.
-    - Compared to `lct_prop_2ft`, this version fixes the intermediate
-      Fourier grid to the native FFT frequencies of the input sampling,
-      avoiding the need for an explicit `spec_freq`.
     - No automatic validation of ASM sampling conditions is performed.
       Users should verify that the FFT frequency grid is adequate for
       their chosen propagation distance.
