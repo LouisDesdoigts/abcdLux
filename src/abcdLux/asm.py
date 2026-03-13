@@ -50,8 +50,9 @@ import jax.numpy as np
 from jax import Array
 
 import dLux.utils as dlu
-from .coords import unpack_coord_spec
+from .coords import unpack_coord_spec, pad_to, pad_coords
 from .mft import mft, mft_kernels
+from .curvature import r2_coords
 
 
 # ---------------------------------------------------------------------
@@ -424,138 +425,218 @@ def asm_prop(
         crop=crop,
     )
 
-
 # ---------------------------------------------------------------------
-# Hybrid FFT → MFT ASM (arbitrary output grid)
+# ASM FFT --> MFT kernel builder
 # ---------------------------------------------------------------------
 
-
-def asm_mft_kernel_prop(
-    u: Array,
-    H: Array,
-    Q: int,
-    Kx: Array,
-    Ky: Array,
-    S: float,
-) -> Array:
-    """
-    Hybrid ASM: FFT-based propagation in frequency space,
-    then MFT to arbitrary spatial output grid.
-
-    Parameters
-    ----------
-    u : Array, shape (N, N)
-        Input field in spatial domain.
-    H : Array, shape (N_fft, N_fft)
-        ASM kernel in frequency domain.
-    Q : int
-        Padding factor (Q >= 1), N_fft = Q*N.
-    Kx, Ky : Array
-        MFT kernels mapping from frequency grid (fx, fy)
-        to output spatial grid (x', y').
-    S : float
-        Pixel-scale correction factor to keep discrete throughput
-        consistent between FFT and MFT grids.
-
-    Returns
-    -------
-    Array
-        Propagated field on the MFT-defined output grid.
-    """
-    U_prop, _ = _asm_fft_core(u, H, Q, shift_input=True)
-    u_out = mft(U_prop, Kx, Ky)
-    return S * u_out
-
-
-def asm_prop_mft(
-    u: Array,
+def asm_mft_kernels(
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
     lam: float,
     z: float,
-    d_in: float,
-    Q: int,
-    spec_out: Array | tuple,
-) -> Array:
+    npad: int | tuple[int, int] | None = None,
+) -> tuple:
     """
-    ASM propagation in frequency domain + MFT inverse transform
-    onto an arbitrary spatial output grid.
+    Build kernels for the FFT --> MFT factorisation of the ASM.
+
+    The factorisation is:
+
+        FFT  →  quadratic phase in frequency  →  inverse MFT
+
+    The intermediate Fourier-domain quadratic phase corresponds to the
+    ASM kernel expressed in spatial-frequency coordinates, with the
+    Fourier grid fixed by the native FFT frequencies of the input grid.
 
     Parameters
     ----------
-    u : Array, shape (N, N)
-        Input field on an array-centered grid.
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec conventions).
+    spec_out : Array or tuple
+        Output grid specification (CoordSpec conventions).
     lam : float
         Wavelength [m].
     z : float
         Propagation distance [m].
-    d_in : float
-        Input pixel spacing [m].
-    Q : int
-        Padding factor (Q >= 1). N_fft = Q * N.
-    spec_out : Array or tuple
-        Output grid specification, using the same CoordSpec API as
-        fraunhofer/mft:
 
-          - (N, d) or ((Nx, Ny), (dx, dy)) for uniform grids,
-          - x                → 1D vector, symmetric x=y,
-          - (x, y)           → explicit per-axis coords.
+    Returns
+    -------
+    H : Array
+        Fourier-plane quadratic phase
+        exp[-i π λ z(fx² + fy²)] evaluated on the FFT frequency grid.
+    Kx_i, Ky_i : Array
+        Inverse MFT kernels mapping (fx, fy) → (x_out, y_out).
+    scale : float
+        Pixel-scale ratio for discrete energy normalisation.
+    """
+    
+    x_in, y_in = unpack_coord_spec(spec_in)
+    x_out, y_out = unpack_coord_spec(spec_out)
+
+    # Padding factor of the input coordinates.
+    if npad is not None:
+        x_fft, y_fft = pad_coords(x_in, y_in, npad)
+    else:
+        x_fft, y_fft = x_in, y_in
+
+    dx_in = x_fft[1] - x_fft[0]
+    dy_in = y_fft[1] - y_fft[0]
+    dx_out = x_out[1] - x_out[0]
+    dy_out = y_out[1] - y_out[0]
+
+    Nx_in = x_fft.shape[0]
+    Ny_in = y_fft.shape[0]
+
+    fx = np.fft.fftshift(np.fft.fftfreq(Nx_in, d=dx_in))
+    fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
+    spec_freq = (fx, fy)
+
+    dfx = fx[1] - fx[0]
+    dfy = fy[1] - fy[0]
+
+    r2_freq = r2_coords(spec_freq)
+
+    # Quadratic phase kernel: Also include offset shifted FFT!!
+    # construct grid
+    # I'm 99.9% sure this is the correct way to do this.
+    # otherwise you cook yourself with an incorrect/uncentered fourier transform.
+    FX, FY = np.meshgrid(fx, fy, indexing='xy')
+    fft_offset = np.exp(-2j * np.pi * (FX * x_fft[0] + FY * y_fft[0]))
+
+    H = np.exp(-1j * np.pi * lam * z * r2_freq) * fft_offset
+
+    Kx_i, Ky_i = mft_kernels(
+        spec_in=spec_freq,
+        spec_out=(x_out, y_out),
+        alpha=2.0 * np.pi,
+        weight=(dx_in * dfx, dy_in * dfy), # for scaling with FFT
+    )
+
+    scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
+    
+    return H, Kx_i, Ky_i, scale
+
+# ---------------------------------------------------------------------
+# Cached application
+# ---------------------------------------------------------------------
+
+def asm_mft_kernel_prop(
+    u_pad: Array,
+    H: Array, # Fourier domain chirp
+    Kx_i: Array,
+    Ky_i: Array,
+    scale: float,
+) -> Array:
+    """
+    Apply a precomputed FFT --> MFT ASM propagation.
+
+    Implements the sequence:
+
+        u_f   = FFT[u_in]
+        u_fc  = u_f * H
+        u_out = MFT_inverse[u_fc]
+        result = scale * u_out
+
+    Parameters
+    ----------
+    u_in : Array
+        Input complex field, shape (Ny_in, Nx_in).
+    H : Array
+        Fourier-domain quadratic phase.
+    Kx_i, Ky_i : Array
+        Inverse MFT kernels mapping the FFT frequency grid to the scaled
+        output coordinates.
+    scale : float
+        Pixel-scale ratio for discrete normalisation.
 
     Returns
     -------
     Array
-        Propagated field on the output grid.
+        Output field on the grid defined by `spec_out`.
+
+    Notes
+    -----
+    - This function assumes all kernels were constructed consistently
+      using `asm_mft_kernels`.
+    - The forward transform uses the native FFT frequency sampling of
+      the input grid, so aliasing control depends on whether that FFT
+      grid is sufficient for the Fourier-plane chirp.
     """
-    N = _ensure_square_shape(u)
-    dx_in = float(d_in)
+    u_f = np.fft.fftshift(np.fft.fft2(u_pad))
+    u_fc = u_f * H
+    u_2ft = mft(u_fc, Kx_i, Ky_i)
 
-    if Q < 1:
-        raise ValueError(f"Q must be >= 1, got Q={Q}.")
+    return scale * u_2ft
+    
+# ---------------------------------------------------------------------
+# High-level FFT --> MFT ASM application
+# ---------------------------------------------------------------------
 
-    N_fft = Q * N
+def asm_prop_mft(
+    u_in: Array,
+    spec_in: Array | tuple,
+    spec_out: Array | tuple,
+    lam: float,
+    z: float,
+    npad: int | tuple[int, int] | None = None,
+) -> Array:
+    """
+    High-level ASM propagation (FFT --> MFT version).
 
-    # ASM kernel on FFT grid (paraxial)
-    H = asm_kernel(
-        N_fft=N_fft,
-        d=dx_in,
+    Performs an ASM using a mixed two-transform factorisation, in which
+    the forward transform to the Fourier plane is evaluated with an FFT
+    and the return to the output plane is evaluated with an MFT. This
+    provides an alternative to `asm_prop_fft`, expressing the
+    transform as:
+
+        FFT → quadratic phase (frequency domain) → inverse MFT
+
+    Parameters
+    ----------
+    u_in : Array
+        Input field, shape (Ny_in, Nx_in).
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec conventions).
+    spec_out : Array or tuple
+        Output grid specification (CoordSpec conventions).
+    lam : float
+        Wavelength [m].
+    z : float
+        Propagation distance [m].
+
+    Returns
+    -------
+    Array
+        Output field on the grid defined by `spec_out`.
+
+    Notes
+    -----
+    - Compared to the basic Collins implementation, this factorisation
+      moves the dominant quadratic phase into the Fourier domain, which
+      can be advantageous for certain sampling regimes.
+    - Compared to `lct_prop_2ft`, this version fixes the intermediate
+      Fourier grid to the native FFT frequencies of the input sampling,
+      avoiding the need for an explicit `spec_freq`.
+    - No automatic validation of ASM sampling conditions is performed.
+      Users should verify that the FFT frequency grid is adequate for
+      their chosen propagation distance.
+    """
+    H, Kx_i, Ky_i, scale = asm_mft_kernels(
+        spec_in=spec_in,
+        spec_out=spec_out,
         lam=lam,
         z=z,
+        npad=npad,
+    ) 
+
+    # Let us pad the actual field in the propagator.
+    u_pad = pad_to(u_in, npad)
+
+    u_out = asm_mft_kernel_prop(
+        u_pad=u_pad,
+        H=H,
+        Kx_i=Kx_i,
+        Ky_i=Ky_i,
+        scale=scale,
     )
 
-    # Frequency coordinates (cycles/m)
-    fx = np.fft.fftfreq(N_fft, dx_in)  # (N_fft,)
-    FX, FY = np.meshgrid(fx, fx, indexing="xy")
-
-    # Output spatial coords from spec_out
-    x_out, y_out = unpack_coord_spec(spec_out)
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
-
-    # Per-axis cutoff frequencies from the output sampling
-    f_cx = 1.0 / (2.0 * dx_out)
-    f_cy = 1.0 / (2.0 * dy_out)
-
-    # Mask frequencies that cannot be represented on the output grid
-    mask = (np.abs(FX) <= f_cx) & (np.abs(FY) <= f_cy)
-    H_masked = np.where(mask, H, 0.0)  # shape (N_fft, N_fft)
-
-    # Frequency spacing
-    df = float(fx[1] - fx[0])
-
-    # Build MFT kernels: frequency -> space
-    Kx, Ky = mft_kernels(
-        spec_in=(fx, fx),
-        spec_out=(x_out, y_out),
-        alpha=2.0 * np.pi,
-        weight=(dx_in * df, dx_in * df),  # ≈ 1 / N_fft per axis
-    )
-
-    # Pixel-scale correction between FFT and spatial output grids
-    S = np.sqrt((dx_out * dy_out) / (dx_in * dx_in))
-
-    return asm_mft_kernel_prop(
-        u=u,
-        H=H_masked,
-        Q=Q,
-        Kx=Kx,
-        Ky=Ky,
-        S=S,
-    )
+    return u_out
