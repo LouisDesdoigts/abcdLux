@@ -374,3 +374,50 @@ def pad_to(array: Array, npixels: int | tuple[int, int]) -> Array:
     py = (Ny_pad - Ny_in) // 2
 
     return np.pad(array, ((py, py), (px, px)))
+
+
+def crop_to(array: Array, npixels: int | tuple[int, int]) -> Array:
+    """
+    Centrally crop a 2D array of shape (Ny, Nx) to (Ny_crop, Nx_crop).
+
+    Cropping is symmetric about the grid centre, so input and output sizes
+    must have matching parity along each axis (even→even or odd→odd).
+
+    Parameters
+    ----------
+    array : Array
+        Input array of shape (Ny, Nx).
+    npixels : int or tuple[int, int]
+        Target size (Nx_crop, Ny_crop). If scalar, both axes are cropped
+        to the same size.
+
+    Returns
+    -------
+    Array
+        Cropped array of shape (Ny_crop, Nx_crop).
+    """
+    Nx_crop, Ny_crop = unpack_size(npixels)
+
+    Ny_in, Nx_in = array.shape
+
+    if Nx_crop > Nx_in or Ny_crop > Ny_in:
+        raise ValueError(
+            f"Target size {(Nx_crop, Ny_crop)} must be <= input size {(Nx_in, Ny_in)}."
+        )
+
+    if (Nx_in % 2) != (Nx_crop % 2):
+        raise ValueError(
+            f"x parity mismatch: Nx_in={Nx_in}, Nx_crop={Nx_crop}. "
+            "Only even→even or odd→odd cropping allowed."
+        )
+
+    if (Ny_in % 2) != (Ny_crop % 2):
+        raise ValueError(
+            f"y parity mismatch: Ny_in={Ny_in}, Ny_crop={Ny_crop}. "
+            "Only even→even or odd→odd cropping allowed."
+        )
+
+    cx = (Nx_in - Nx_crop) // 2
+    cy = (Ny_in - Ny_crop) // 2
+
+    return array[cy:cy + Ny_crop, cx:cx + Nx_crop]
