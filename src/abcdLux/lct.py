@@ -786,8 +786,6 @@ def lct_2ft_fft_kernel_prop(
     - The forward transform uses the native FFT frequency sampling of
       the input grid, so aliasing control depends on whether that FFT
       grid is sufficient for the Fourier-plane chirp.
-    - The FFT is applied with `ifftshift -> fft2 -> fftshift` ordering so
-      that the field and frequency grids remain centred in CoordSpec form.
     """
     u_f = np.fft.fftshift(np.fft.fft2(u_pad))
     u_fc = u_f * H
