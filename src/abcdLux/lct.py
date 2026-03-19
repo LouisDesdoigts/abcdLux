@@ -56,6 +56,28 @@ from .mft import (
     mft_kernels,
 )
 
+__all__ = [
+    "lct_kernels",
+    "lct_kernel_prop",
+    "lct_prop",
+    "lct_fft_output_spec",
+    "lct_fft_kernels",
+    "lct_fft_kernel_prop",
+    "lct_prop_fft",
+    "lct_2ft_spec_freq",
+    "lct_2ft_kernels",
+    "lct_2ft_kernel_prop",
+    "lct_prop_2ft",
+    "lct_2ft_fft_kernels",
+    "lct_2ft_fft_kernel_prop",
+    "lct_prop_2ft_fft",
+    "lct_prop_curv",
+    "lct_sampling_parameter",
+    "lct_phase_parameter",
+    "lct_sampling_metrics",
+    "lct_2ft_sampling_metrics",
+    "lct_2ft_fft_spec_freq",
+]
 
 # ---------------------------------------------------------------------
 # Fundamental LCT kernel builder (spec-based)

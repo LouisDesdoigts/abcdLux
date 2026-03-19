@@ -40,6 +40,18 @@ from jax import Array
 import jax.numpy as np
 import jax.tree as jtu
 
+__all__ = [
+    "unpack_size",
+    "unpack_scale",
+    "unpack_coords",
+    "unpack_coord_spec",
+    "unpack_coord_specs",
+    "pad_coords",
+    "pad_to",
+    "crop_to",
+    "nd_coords",
+]
+
 
 # ---------------------------------------------------------------------
 # Basic unpack helpers (scalar → pair)

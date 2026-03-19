@@ -46,6 +46,12 @@ from jax import Array
 
 from .coords import unpack_coord_spec
 
+__all__ = [
+    "mft",
+    "mft_kernels",
+    "mft_phase_parameter",
+    "mft_sampling_parameter",
+]
 
 # ---------------------------------------------------------------------
 # 1D kernel (internal)

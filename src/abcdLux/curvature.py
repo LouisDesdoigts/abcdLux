@@ -18,6 +18,21 @@ import jax.numpy as np
 from jax import Array
 from .coords import unpack_coord_spec, unpack_size, unpack_scale, nd_coords
 
+__all__ = [
+    "r2_coords",
+    "r2_from_N_d",
+    "quad_phase",
+    "apply_curv",
+    "remove_curv",
+    "curv_from_R",
+    "residual_abcd",
+    "residual_curv_cancel",
+    "propagate_curv",
+    "factorise_curv",
+    "lct_1ft_curv",
+    "lct_2ft_curv",
+    "curvature_sampling_parameter",
+]
 
 # ---------------------------------------------------------------------
 # r² helpers (single source of truth)

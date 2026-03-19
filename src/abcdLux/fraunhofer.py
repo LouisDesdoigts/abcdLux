@@ -46,6 +46,12 @@ from .coords import unpack_coord_spec
 from .mft import mft, mft_kernels
 
 
+__all__ = [
+    "fraunhofer_kernels",
+    "fraunhofer_kernel_prop",
+    "fraunhofer_prop",
+]
+
 # ---------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------

@@ -20,13 +20,19 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from .curvature import (
-    # quad_phase,
-    # apply_curv,
-    # remove_curv,
-    curv_from_R,
-    # propagate_curv,
-)
+from .curvature import curv_from_R
+
+__all__ = [
+    "q_from_w_R",
+    "w_R_from_q",
+    "curv_from_q",
+    "propagate_q",
+    "gaussian_step",
+    "propagate_q_chain",
+    "w0_from_diameter",
+    "rayleigh_range",
+    "divergence_angle",
+]
 
 
 # ---------------------------------------------------------------------
