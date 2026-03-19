@@ -16,9 +16,7 @@ from __future__ import annotations
 
 import jax.numpy as np
 from jax import Array
-
-import dLux.utils as dlu
-from .coords import unpack_coords, unpack_coord_spec, unpack_size, unpack_scale
+from .coords import unpack_coord_spec, unpack_size, unpack_scale, nd_coords
 
 
 # ---------------------------------------------------------------------
@@ -75,8 +73,8 @@ def r2_from_N_d(
     Nx, Ny = unpack_size(N)
     dx, dy = unpack_scale(d)
 
-    x = dlu.nd_coords(Nx, dx)
-    y = dlu.nd_coords(Ny, dy)
+    x = nd_coords(Nx, dx)
+    y = nd_coords(Ny, dy)
     return r2_coords((x, y))
 
 
@@ -196,6 +194,7 @@ def curv_from_R(R: float | Array) -> Array:
 # ABCD-based curvature propagation
 # ---------------------------------------------------------------------
 
+
 def residual_abcd(
     ABCD: Array,
     curv_in: float,
@@ -271,11 +270,9 @@ def propagate_curv(ABCD: Array, curv_in: float | Array) -> Array:
     a, b, c, d = ABCD.flatten()
     return (c + d * curv_in) / (a + b * curv_in)
 
+
 def factorise_curv(
-    ABCD: Array, 
-    curv_in: float | Array, 
-    curv_out: float | Array, 
-    mode: str = 'physical'
+    ABCD: Array, curv_in: float | Array, curv_out: float | Array, mode: str = "physical"
 ) -> tuple:
     """
     Factorise input and output curvatures.
@@ -339,6 +336,34 @@ def factorise_curv(
 
     return (ABCD_res, curv_in, curv_out)
 
+
+# ---------------------------------------------------------------------
+# Curvature factors for different propagations
+# ---------------------------------------------------------------------
+def lct_1ft_curv(
+    ABCD: Array,
+) -> tuple:
+    a, b, c, d = ABCD.flatten()
+
+    in_curv = a / b
+    out_curv = d / b
+
+    return in_curv, out_curv
+
+
+def lct_2ft_curv(
+    ABCD: Array,
+) -> tuple:
+
+    a, b, c, d = ABCD.flatten()
+    fourier_curv = -b / a  # note that: when using "apply_curv" function in the fourier
+    # domain you want lam to actually be inverse: 1/lam.
+    # perhaps I will modify that function for Fourier bool = False something like that.
+    out_curv = c / a
+
+    return fourier_curv, out_curv
+
+
 # ---------------------------------------------------------------------
 # Curvature sampling diagnostics
 # ---------------------------------------------------------------------
@@ -366,7 +391,7 @@ def curvature_sampling_parameter(
     This function returns
 
         p_curv = π / Δφ_max
-               = λ / (2π |curv| X dx),
+               = λ / (2 |curv| X dx),
 
     so that p_curv >= 1 corresponds to Nyquist sampling of that curvature
     on the given grid.
@@ -389,6 +414,5 @@ def curvature_sampling_parameter(
     """
     X = 0.5 * (x[-1] - x[0])
     dx = x[1] - x[0]
-    factor = lam / (2.0 * np.pi)
-    denom = np.abs(curv) * X * dx + eps
-    return factor / denom
+    denom = 2 * np.abs(curv) * X * dx + eps
+    return lam / denom
