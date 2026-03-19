@@ -41,21 +41,12 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from .coords import (
-    unpack_coord_spec,
-    unpack_coords,
-    pad_coords,
-    pad_to,
-)
+from .coords import unpack_coord_spec, pad_coords, pad_to
 from .curvature import (
     r2_coords,
     apply_curv,
     remove_curv,
-    propagate_curv,
-    residual_abcd,
-    residual_curv_cancel,
     factorise_curv,
-    quad_phase,
     curvature_sampling_parameter,
 )
 from .mft import (
@@ -279,6 +270,246 @@ def lct_prop(
         ABCD=ABCD,
     )
     return lct_kernel_prop(u_in, pre, Kx, Ky, post, pref, scale, apply_out_curv)
+
+
+# ---------------------------------------------------------------------
+# FFT LCT
+# ---------------------------------------------------------------------
+
+
+def lct_fft_output_spec(
+    spec_in: Array | tuple,
+    lam: float,
+    ABCD: Array,
+    npad: int | tuple[int, int] | None = None,
+) -> tuple:
+    """
+    Compute the output coordinate specification for an FFT-based LCT.
+
+    Parameters
+    ----------
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec).
+    lam : float
+        Wavelength [m].
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix for this segment.
+    npad : int or tuple[int, int] or None
+        Padding factor for the input coordinates.
+
+    Returns
+    -------
+    tuple
+        Output coordinate specification (x_out, y_out).
+    """
+    a, b, c, d = ABCD.flatten()
+
+    # Unpack input coordinates
+    x_in, y_in = unpack_coord_spec(spec_in)
+
+    # Apply padding if specified
+    if npad is not None:
+        x_fft, y_fft = pad_coords(x_in, y_in, npad)
+    else:
+        x_fft, y_fft = x_in, y_in
+
+    # Get the frequency coordinates corresponding to the FFT grid
+    fx = np.fft.fftshift(np.fft.fftfreq(x_fft.shape[0], d=x_fft[1] - x_fft[0]))
+    fy = np.fft.fftshift(np.fft.fftfreq(y_fft.shape[0], d=y_fft[1] - y_fft[0]))
+
+    # Output coordinates from the FFT-based LCT kernel
+    return (lam * b * fx, lam * b * fy)
+
+
+def lct_fft_kernels(
+    spec_in: Array | tuple,
+    lam: float,
+    ABCD: Array,
+    npad: int | tuple[int, int] | None = None,
+):
+    """
+    Compute the FFT-based LCT kernels.
+
+    Parameters
+    ----------
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec).
+    lam : float
+        Wavelength [m].
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix for this segment.
+    npad : int or tuple[int, int] or None
+        Padding factor for the input coordinates.
+
+    Returns
+    -------
+    tuple
+        FFT-based LCT kernels
+        (pre, fft_offset, post, pref, scale, dx_in, dy_in, spec_out).
+    """
+    a, b, c, d = ABCD.flatten()
+
+    # Unpack input coordinates
+    x_in, y_in = unpack_coord_spec(spec_in)
+
+    # Apply padding if specified and get the FFT grid coordinates
+    if npad is not None:
+        x_fft, y_fft = pad_coords(x_in, y_in, npad)
+    else:
+        x_fft, y_fft = x_in, y_in
+
+    # Get FFT grid spacings
+    dx_in = x_fft[1] - x_fft[0]
+    dy_in = y_fft[1] - y_fft[0]
+
+    # Get the frequency coordinates corresponding to the FFT grid
+    fx = np.fft.fftshift(np.fft.fftfreq(x_fft.shape[0], d=dx_in))
+    fy = np.fft.fftshift(np.fft.fftfreq(y_fft.shape[0], d=dy_in))
+
+    # Output coordinates from the FFT-based LCT kernel
+    x_out = lam * b * fx
+    y_out = lam * b * fy
+    spec_out = (x_out, y_out)
+
+    # Get the r^2 grids for the input and output coordinates
+    r2_in = r2_coords((x_fft, y_fft))
+    r2_out = r2_coords(spec_out)
+
+    # Calculate the chirps
+    pre = np.exp(1j * np.pi * a * r2_in / (lam * b))
+    post = np.exp(1j * np.pi * d * r2_out / (lam * b))
+
+    # FFT offset to account for non-centered starting coordinates in the input grid
+    FX, FY = np.meshgrid(fx, fy, indexing="xy")
+    fft_offset = np.exp(-2j * np.pi * (FX * x_fft[0] + FY * y_fft[0]))
+
+    # LCT prefactor
+    pref = 1.0 / (1j * lam * b)
+
+    # Pixel-scale ratio for discrete normalisation
+    dx_out = x_out[1] - x_out[0]
+    dy_out = y_out[1] - y_out[0]
+    scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
+
+    # Return all the bits
+    return pre, fft_offset, post, pref, scale, dx_in, dy_in, spec_out
+
+
+def lct_fft_kernel_prop(
+    u_pad: Array,
+    pre: Array,
+    fft_offset: Array,
+    post: Array,
+    pref: complex,
+    scale: float,
+    dx_in: float,
+    dy_in: float,
+    apply_out_curv: bool = True,
+) -> Array:
+    """
+    Apply the FFT-based LCT kernels to a padded input field.
+
+    Parameters
+    ----------
+    u_pad : Array
+        Padded input field, shape (Ny_in_padded, Nx_in_padded).
+    pre : Array
+        Input-plane quadratic phase exp(i π a r^2 / (λ b)).
+    fft_offset : Array
+        FFT offset phase to account for non-zero starting coordinates.
+    post : Array
+        Output-plane quadratic phase exp(i π d r'^2 / (λ b)).
+    pref : complex
+        LCT prefactor 1 / (i λ b).
+    scale : float
+        Pixel-scale ratio for discrete normalisation.
+    dx_in : float
+        Input grid spacing along x.
+    dy_in : float
+        Input grid spacing along y.
+    apply_out_curv : bool, optional
+        Whether to apply the output quadratic phase term.
+
+    Returns
+    -------
+    Array
+        Output field after applying the FFT-based LCT kernels.
+    """
+    # Apply the pre-chirp to the padded input field
+    u_tmp = pre * u_pad
+
+    # Compute the FFT and apply the offset
+    u_f = dx_in * dy_in * np.fft.fftshift(np.fft.fft2(u_tmp))
+    u_f = u_f * fft_offset
+
+    # Apply the post-chirp and prefactor if specified
+    if apply_out_curv:
+        return pref * scale * post * u_f
+    else:
+        return pref * scale * u_f
+
+
+def lct_prop_fft(
+    u_in: Array,
+    spec_in: Array | tuple,
+    lam: float,
+    ABCD: Array,
+    npad: int | tuple[int, int] | None = None,
+    apply_out_curv: bool = True,
+):
+    """
+    High-level LCT using an FFT-based implementation.
+
+    Parameters
+    ----------
+    u_in : Array
+        Input field, shape (Ny_in, Nx_in).
+    spec_in : Array or tuple
+        Input grid specification (CoordSpec).
+    lam : float
+        Wavelength [m].
+    ABCD : Array, shape (2, 2)
+        Ray-transfer matrix for this segment.
+    npad : int or tuple[int, int] or None
+        Padding factor for the input coordinates. If None, no padding is applied.
+    apply_out_curv : bool, optional
+        Whether to apply the output quadratic phase term.
+
+    Returns
+    -------
+    tuple
+        (u_out, spec_out) where:
+        - u_out is the output field on the grid defined by spec_out.
+        - spec_out is the output coordinate specification corresponding to the FFT grid.
+    """
+    # Compute the FFT-based LCT kernels and output spec
+    pre, fft_offset, post, pref, scale, dx_in, dy_in, spec_out = lct_fft_kernels(
+        spec_in=spec_in,
+        lam=lam,
+        ABCD=ABCD,
+        npad=npad,
+    )
+
+    # Padding factor of the input coordinates.
+    if npad is not None:
+        u_pad = pad_to(u_in, npad)
+    else:
+        u_pad = u_in
+
+    # Apply the FFT-based LCT kernels to the padded input field
+    u_out = lct_fft_kernel_prop(
+        u_pad=u_pad,
+        pre=pre,
+        fft_offset=fft_offset,
+        post=post,
+        pref=pref,
+        scale=scale,
+        dx_in=dx_in,
+        dy_in=dy_in,
+        apply_out_curv=apply_out_curv,
+    )
+
+    return u_out, spec_out
 
 
 # ---------------------------------------------------------------------
