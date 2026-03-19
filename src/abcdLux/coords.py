@@ -38,7 +38,7 @@ checks are enforced here.
 from __future__ import annotations
 from jax import Array
 import jax.numpy as np
-import jax as jtu
+import jax.tree as jtu
 
 
 # ---------------------------------------------------------------------
