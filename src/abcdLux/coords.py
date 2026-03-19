@@ -37,8 +37,8 @@ checks are enforced here.
 
 from __future__ import annotations
 from jax import Array
-import dLux.utils as dlu
 import jax.numpy as np
+import dLux.utils.jax as jtu
 
 
 # ---------------------------------------------------------------------
@@ -81,9 +81,9 @@ def unpack_scale(d: float | tuple) -> tuple[float, float]:
     """
     if isinstance(d, tuple):
         dx, dy = d
-        return float(dx), float(dy)
-    val = float(d)
-    return val, val    
+        return dx, dy
+    val = d
+    return val, val
 
 
 def unpack_coords(coords: Array | tuple) -> tuple[Array, Array]:
@@ -132,10 +132,7 @@ def _is_size_like(obj) -> bool:
         and all(isinstance(v, int) for v in obj)
     ):
         return True
-    if (
-        isinstance(obj, Array)
-        and obj.shape == ()
-    ):
+    if isinstance(obj, Array) and obj.shape == ():
         return True
     if (
         isinstance(obj, tuple)
@@ -155,10 +152,7 @@ def _is_scale_like(obj) -> bool:
         and all(isinstance(v, (int, float)) for v in obj)
     ):
         return True
-    if (
-        isinstance(obj, Array)
-        and obj.shape == ()
-    ):
+    if isinstance(obj, Array) and obj.shape == ():
         return True
     if (
         isinstance(obj, tuple)
@@ -220,8 +214,8 @@ def unpack_coord_spec(spec: Array | tuple) -> tuple[Array, Array]:
                 Nx, Ny = unpack_size(a)
                 dx, dy = unpack_scale(b)
 
-                x = dlu.nd_coords(Nx, dx)
-                y = dlu.nd_coords(Ny, dy)
+                x = nd_coords(Nx, dx)
+                y = nd_coords(Ny, dy)
                 return x, y
 
             # Otherwise treat as explicit (x, y) coords
@@ -236,8 +230,8 @@ def unpack_coord_spec(spec: Array | tuple) -> tuple[Array, Array]:
                 dx, dy = unpack_scale(b)
                 x0, y0 = unpack_scale(c)
 
-                x = dlu.nd_coords(Nx, dx) + x0
-                y = dlu.nd_coords(Ny, dy) + y0
+                x = nd_coords(Nx, dx, x0)
+                y = nd_coords(Ny, dy, y0)
                 return x, y
 
     raise TypeError(
@@ -323,8 +317,8 @@ def pad_coords(
     xc = 0.5 * (x[0] + x[-1])
     yc = 0.5 * (y[0] + y[-1])
 
-    x_pad = dlu.nd_coords(Nx_pad, dx) + xc
-    y_pad = dlu.nd_coords(Ny_pad, dy) + yc
+    x_pad = nd_coords(Nx_pad, dx, xc)
+    y_pad = nd_coords(Ny_pad, dy, yc)
 
     return x_pad, y_pad
 
@@ -420,4 +414,138 @@ def crop_to(array: Array, npixels: int | tuple[int, int]) -> Array:
     cx = (Nx_in - Nx_crop) // 2
     cy = (Ny_in - Ny_crop) // 2
 
-    return array[cy:cy + Ny_crop, cx:cx + Nx_crop]
+    return array[cy : cy + Ny_crop, cx : cx + Nx_crop]
+
+
+### Raised dLux coords utilities ###
+def _cast_tuple(x, name):
+
+    # Validate npixels and ensure tuple
+    if isinstance(x, int):
+        x = (x,)
+    elif isinstance(x, tuple):
+        for n in x:
+            if not isinstance(n, int):
+                raise ValueError(f"All {name} must be integers.")
+    else:
+        raise ValueError(f"{name} must be an int or a tuple of ints.")
+
+    return x
+
+
+def _cast_scalar(x, ndim, name):
+
+    _is_numeric = lambda x: isinstance(x, (int, float))
+    _is_scalar_array = lambda x: isinstance(x, Array) and x.ndim == 0
+    _is_scalar = lambda x: _is_numeric(x) or _is_scalar_array(x)
+
+    if _is_scalar(x):
+        x = (x,) * ndim
+    elif isinstance(x, Array):
+        if x.ndim != 1 or x.shape[0] != ndim:
+            raise ValueError(f"Length of {name} array must match number of dimensions.")
+        x = tuple(x)
+    elif isinstance(x, tuple):
+        if len(x) != ndim:
+            raise ValueError(f"Length of {name} must match number of dimensions.")
+        for z in x:
+            if not _is_scalar(z):
+                raise ValueError(
+                    f"All {name} must be scalars (int, float, or scalar Array)."
+                )
+    else:
+        raise ValueError(
+            f"{name} must be a scalar (int, float, or scalar Array) or "
+            f"a tuple of scalars."
+        )
+
+    return x
+
+
+def _input_len(x, name):
+    if isinstance(x, tuple):
+        return len(x)
+    if isinstance(x, Array):
+        if x.ndim == 0:
+            return 1
+        if x.ndim == 1:
+            return x.shape[0]
+        raise ValueError(
+            f"{name} must be a scalar, tuple, or 1D array; got ndim={x.ndim}."
+        )
+    return 1
+
+
+def nd_coords(
+    npixels: int | tuple[int, ...],
+    pixel_scales: float | tuple[float, ...] = 1.0,
+    offsets: float | tuple[float, ...] = 0.0,
+    indexing: str = "xy",
+) -> Array:
+    """
+    Returns a set of nd pixel center coordinates, with an optional offset. Each
+    dimension can have a different number of pixels, pixel scale and offset by passing
+    in tuples of values: `nd_coords((10, 10), (1, 2), (0, 1))`. pixel scale and offset
+    can also be passed in as floats to apply those values to all dimensions, i.e.:
+    `nd_coords((10, 10), 1, 0)`.
+
+    The indexing argument is the same as in numpy.meshgrid, i.e.: giving the
+    string ‘ij’ returns a meshgrid with matrix indexing, while ‘xy’ returns a
+    meshgrid with Cartesian indexing. In the 2-D case with inputs of length M
+    and N, the outputs are of shape (N, M) for ‘xy’ indexing and (M, N) for
+    ‘ij’ indexing. In the 3-D case with inputs of length M, N and P, outputs
+    are of shape (N, M, P) for ‘xy’ indexing and (M, N, P) for ‘ij’ indexing.
+
+    Parameters
+    ----------
+    npixels : int | tuple[int, ...]
+        The number of pixels in each dimension.
+    pixel_scales : float | tuple[float, ...] = 1.0
+        The pixel_scales of each dimension. If a tuple, the length
+        of the tuple must match the number of dimensions. If a float, the same
+        scale is applied to all dimensions.
+    offsets : float | tuple[float, ...] = 0.0
+        The offset of the pixel centers in each dimension. If a tuple, the
+        length of the tuple must match the number of dimensions. If a float,
+        the same offset is applied to all dimensions.
+        set to 0.
+    indexing : str = 'xy'
+        The indexing of the output. Default is 'xy'. See numpy.meshgrid for
+        more details.
+
+    Returns
+    -------
+    coordinates : Array
+        The positions of the pixel centers in the given dimensions.
+    """
+    if indexing not in ["xy", "ij"]:
+        raise ValueError("indexing must be either 'xy' or 'ij'.")
+
+    # Validate npixels and ensure tuple
+    npixels = _cast_tuple(npixels, "npixels")
+
+    # Get the number of dimensions
+    ndim = max(
+        len(npixels), _input_len(pixel_scales, "mean"), _input_len(offsets, "std")
+    )
+
+    # Validate and ensure tuples
+    pixel_scales = _cast_scalar(pixel_scales, ndim, "pixel_scales")
+    offsets = _cast_scalar(offsets, ndim, "offsets")
+
+    if len(npixels) != ndim:
+        npixels *= ndim
+
+    def pixel_fn(n, offset, scale):
+        start = -(n - 1) / 2 * scale - offset
+        end = (n - 1) / 2 * scale - offset
+        return np.linspace(start, end, n)
+
+    # Generate the linear edges of each axes
+    lin_pixels = jtu.map(pixel_fn, npixels, offsets, pixel_scales)
+
+    # Output (x, y) for 2d, else in order.
+    positions = np.array(np.meshgrid(*lin_pixels, indexing=indexing))
+
+    # Squeeze the output in case of 1d input
+    return np.squeeze(positions)
