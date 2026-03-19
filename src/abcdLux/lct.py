@@ -225,7 +225,7 @@ def lct_kernel_prop(
 # ---------------------------------------------------------------------
 
 
-def lct_prop_basic(
+def lct_prop(
     u_in: Array,
     spec_in: Array | tuple,
     spec_out: Array | tuple,
@@ -280,14 +280,13 @@ def lct_prop_basic(
     )
     return lct_kernel_prop(u_in, pre, Kx, Ky, post, pref, scale, apply_out_curv)
 
+
 # ---------------------------------------------------------------------
 # 2-FT Frequency Spec Generator
 # ---------------------------------------------------------------------
 
-def lct_2ft_spec_freq(
-    spec_in: Array | tuple,
-    freq_factor: float = 2.0
-) -> tuple:
+
+def lct_2ft_spec_freq(spec_in: Array | tuple, freq_factor: float = 2.0) -> tuple:
     """
     Construct the intermediate Fourier-grid specification for the 2-FT LCT.
 
@@ -322,7 +321,7 @@ def lct_2ft_spec_freq(
     - This function does not validate downstream sampling of the
       Fourier-plane chirp; it only defines the intermediate grid size.
     """
-    
+
     x_in, y_in = unpack_coord_spec(spec_in)
 
     Nx_in = x_in.shape[0]
@@ -333,13 +332,13 @@ def lct_2ft_spec_freq(
 
     # Nyquist sampling the grid
     fnyq_x = 1.0 / (2.0 * dx_in)
-    fnyq_y = 1.0 / (2.0 * dy_in) 
+    fnyq_y = 1.0 / (2.0 * dy_in)
 
-    dfx = 1.0 / (Nx_in*dx_in * freq_factor) # to not have annoying aliasing
-    dfy = 1.0 / (Ny_in*dy_in * freq_factor)
+    dfx = 1.0 / (Nx_in * dx_in * freq_factor)  # to not have annoying aliasing
+    dfy = 1.0 / (Ny_in * dy_in * freq_factor)
 
-    Nfx = int(np.ceil(2*fnyq_x/dfx + 1))
-    Nfy = int(np.ceil(2*fnyq_y/dfy + 1))
+    Nfx = int(np.ceil(2 * fnyq_x / dfx + 1))
+    Nfy = int(np.ceil(2 * fnyq_y / dfy + 1))
 
     spec_freq = ((Nfx, Nfy), (dfx, dfy))
 
@@ -425,8 +424,8 @@ def lct_2ft_kernels(
     r2_freq = r2_coords(spec_freq)
 
     # Fourier-plane LCT chirp
-    H = np.exp(-1j * np.pi * (lam * b / a) * (r2_freq)) 
-    
+    H = np.exp(-1j * np.pi * (lam * b / a) * (r2_freq))
+
     # Include physical Riemann weights dx,dy here.
     Kx_f, Ky_f = mft_kernels(
         spec_in=spec_in,
@@ -439,7 +438,7 @@ def lct_2ft_kernels(
     # Include physical Riemann weights dfx,dfy here.
     Kx_i, Ky_i = mft_kernels(
         spec_in=spec_freq,
-        spec_out=(x_out/a, y_out/a),
+        spec_out=(x_out / a, y_out / a),
         alpha=2.0 * np.pi,
         weight=(dx_freq, dy_freq),
     )
@@ -447,9 +446,11 @@ def lct_2ft_kernels(
     # output chirp
     r2_out = r2_coords(spec_out)
 
-    post = np.exp(1j * np.pi * c * r2_out / (lam * a)) # could also use "quad_phase" here?
+    post = np.exp(
+        1j * np.pi * c * r2_out / (lam * a)
+    )  # could also use "quad_phase" here?
 
-    pref = 1/a # ignoring the e^ikL0 constant phase factor
+    pref = 1 / a  # ignoring the e^ikL0 constant phase factor
 
     scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
 
@@ -466,13 +467,13 @@ def lct_2ft_kernel_prop(
     u_in: Array,
     Kx_f: Array,
     Ky_f: Array,
-    H: Array, # Fourier domain chirp
+    H: Array,  # Fourier domain chirp
     Kx_i: Array,
     Ky_i: Array,
-    post: Array, # Output chirp
+    post: Array,  # Output chirp
     pref: float,
     scale: float,
-    apply_out_curv: bool = True, # perhaps "post" should be an option if this is also an option...
+    apply_out_curv: bool = True,  # perhaps "post" should be an option if this is also an option...
 ) -> Array:
     """
     Apply a precomputed 2-FT LCT.
@@ -517,11 +518,11 @@ def lct_2ft_kernel_prop(
     - No sampling checks are performed; aliasing control depends on the
       chosen spec_freq during kernel construction.
     """
-    u_f = mft(u_in, Kx_f, Ky_f) # go into Fourier domain
+    u_f = mft(u_in, Kx_f, Ky_f)  # go into Fourier domain
 
-    u_fc = u_f * H # apply the chirp
+    u_fc = u_f * H  # apply the chirp
 
-    u_2ft = mft(u_fc, Kx_i, Ky_i) # go back to the physical domain
+    u_2ft = mft(u_fc, Kx_i, Ky_i)  # go back to the physical domain
 
     if apply_out_curv:
         return pref * scale * post * u_2ft
@@ -593,7 +594,7 @@ def lct_prop_2ft(
         spec_freq=spec_freq,
         lam=lam,
         ABCD=ABCD,
-    ) # Not sure if this is the best way to do it but it makes sense for now.
+    )  # Not sure if this is the best way to do it but it makes sense for now.
 
     u_out = lct_2ft_kernel_prop(
         u_in=u_in,
@@ -605,10 +606,11 @@ def lct_prop_2ft(
         post=post,
         pref=pref,
         scale=scale,
-        apply_out_curv=apply_out_curv
+        apply_out_curv=apply_out_curv,
     )
 
     return u_out
+
 
 # ---------------------------------------------------------------------
 # 2-FT LCT: FFT --> MFT propagator
@@ -678,9 +680,9 @@ def lct_2ft_fft_kernels(
     - If a ≈ 0 the transform becomes ill-conditioned in this form and
       the standard Collins (b-based) factorisation should be used.
     """
-    
+
     a, b, c, _ = ABCD.flatten()
-    
+
     x_in, y_in = unpack_coord_spec(spec_in)
     x_out, y_out = unpack_coord_spec(spec_out)
 
@@ -711,7 +713,7 @@ def lct_2ft_fft_kernels(
     # construct grid
     # I'm 99.9% sure this is the correct way to do this.
     # otherwise you cook yourself with an incorrect/uncentered fourier transform.
-    FX, FY = np.meshgrid(fx, fy, indexing='xy')
+    FX, FY = np.meshgrid(fx, fy, indexing="xy")
     fft_offset = np.exp(-2j * np.pi * (FX * x_fft[0] + FY * y_fft[0]))
 
     H = np.exp(-1j * np.pi * (lam * b / a) * r2_freq) * fft_offset
@@ -720,7 +722,7 @@ def lct_2ft_fft_kernels(
         spec_in=spec_freq,
         spec_out=(x_out / a, y_out / a),
         alpha=2.0 * np.pi,
-        weight=(dx_in * dfx, dy_in * dfy), # for scaling with FFT
+        weight=(dx_in * dfx, dy_in * dfy),  # for scaling with FFT
     )
 
     r2_out = r2_coords(spec_out)
@@ -728,22 +730,24 @@ def lct_2ft_fft_kernels(
 
     pref = 1 / a
     scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
-    
+
     return H, Kx_i, Ky_i, post, pref, scale
+
 
 # ---------------------------------------------------------------------
 # Cached application
 # ---------------------------------------------------------------------
 
+
 def lct_2ft_fft_kernel_prop(
     u_pad: Array,
-    H: Array, # Fourier domain chirp
+    H: Array,  # Fourier domain chirp
     Kx_i: Array,
     Ky_i: Array,
-    post: Array, # Output chirp
+    post: Array,  # Output chirp
     pref: float,
     scale: float,
-    apply_out_curv: bool = True, 
+    apply_out_curv: bool = True,
 ) -> Array:
     """
     Apply a precomputed FFT --> MFT 2-FT LCT.
@@ -795,10 +799,12 @@ def lct_2ft_fft_kernel_prop(
         return pref * scale * post * u_2ft
     else:
         return pref * scale * u_2ft
-    
+
+
 # ---------------------------------------------------------------------
 # High-level 2-FT FFT --> MFT LCT application
 # ---------------------------------------------------------------------
+
 
 def lct_prop_2ft_fft(
     u_in: Array,
@@ -860,7 +866,7 @@ def lct_prop_2ft_fft(
         lam=lam,
         ABCD=ABCD,
         npad=npad,
-    ) 
+    )
 
     # Let us pad the actual field in the propagator.
     u_pad = pad_to(u_in, npad)
@@ -873,17 +879,18 @@ def lct_prop_2ft_fft(
         post=post,
         pref=pref,
         scale=scale,
-        apply_out_curv=apply_out_curv
+        apply_out_curv=apply_out_curv,
     )
 
     return u_out
+
 
 # ---------------------------------------------------------------------
 # Residual LCT: curvature factoring + high-level interface
 # ---------------------------------------------------------------------
 
 
-def lct_prop(
+def lct_prop_curv(
     u_in: Array,
     spec_in: Array | tuple,
     spec_out: Array | tuple,
@@ -971,7 +978,7 @@ def lct_prop(
         u_res_in = u_in
 
     # Apply core LCT on residual ABCD
-    u_res_out = lct_prop_basic(
+    u_res_out = lct_prop(
         u_in=u_res_in,
         spec_in=spec_in,
         spec_out=spec_out,
@@ -1011,9 +1018,9 @@ def lct_sampling_metrics(
     ABCD: Array,
     spec_in,
     spec_out,
-    curv_in = None,
-    curv_out = None,
-    mode = None,
+    curv_in=None,
+    curv_out=None,
+    mode=None,
 ) -> dict:
     """
     Sampling diagnostics for the basic (Collins-form) LCT.
@@ -1029,7 +1036,7 @@ def lct_sampling_metrics(
     - s_* : Fourier kernel sampling factors.
         These come from `mft_sampling_parameter` and measure the sampling
         adequacy of the oscillatory MFT kernel exp[-i α x x'] on the chosen
-        (x_in, x_out) and (y_in, y_out) grids. Values greater than 1 
+        (x_in, x_out) and (y_in, y_out) grids. Values greater than 1
         indicate adequate sampling.
 
     - p_* : Quadratic phase sampling factors.
@@ -1098,8 +1105,8 @@ def lct_sampling_metrics(
     # Quadratic chirps
     # we can use curvature sampling parameter here
     # this was wrong algebraically, now it should be correct
-    input_curv = a/b
-    output_curv = d/b
+    input_curv = a / b
+    output_curv = d / b
 
     p_in_x = curvature_sampling_parameter(x_in, lam, input_curv)
     p_in_y = curvature_sampling_parameter(y_in, lam, input_curv)
@@ -1115,6 +1122,7 @@ def lct_sampling_metrics(
         "p_in_y": p_in_y,
         "p_out_y": p_out_y,
     }
+
 
 def lct_2ft_sampling_metrics(
     lam: float,
@@ -1207,10 +1215,10 @@ def lct_2ft_sampling_metrics(
     # But our wavelength should be inverse (1/lam)
     # then the algebra is correct
 
-    curv_f = -b/a
+    curv_f = -b / a
 
-    p_f_x = curvature_sampling_parameter(x_freq, 1/lam, curv_f)
-    p_f_y = curvature_sampling_parameter(y_freq, 1/lam, curv_f)
+    p_f_x = curvature_sampling_parameter(x_freq, 1 / lam, curv_f)
+    p_f_y = curvature_sampling_parameter(y_freq, 1 / lam, curv_f)
 
     # Now the sampling of the inverse fourier transform
     alpha_i = 2.0 * np.pi
@@ -1219,7 +1227,7 @@ def lct_2ft_sampling_metrics(
     s_i_y = mft_sampling_parameter(y_freq, y_out, alpha_i)
 
     # now the sampling of the final chirp
-    curv_out = c/a
+    curv_out = c / a
 
     p_out_x = curvature_sampling_parameter(x_out, lam, curv_out)
     p_out_y = curvature_sampling_parameter(y_out, lam, curv_out)
@@ -1234,6 +1242,7 @@ def lct_2ft_sampling_metrics(
         "p_out_x": p_out_x,
         "p_out_y": p_out_y,
     }
+
 
 # Building the FFT coord spec to be used in the sampling metrics
 # Useful in running lct_2ft_sampling_metrics for the FFT version
