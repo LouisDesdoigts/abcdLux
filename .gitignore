@@ -1,2 +1,3 @@
 build/
 src/abcdLux.egg-info/
+**/__pycache__/
