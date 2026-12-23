@@ -549,9 +549,7 @@ def nd_coords(
         npixels *= ndim
 
     def pixel_fn(n, offset, scale):
-        start = -(n - 1) / 2 * scale - offset
-        end = (n - 1) / 2 * scale - offset
-        return np.linspace(start, end, n)
+        return (np.arange(n) - (n - 1) / 2) * scale - offset
 
     # Generate the linear edges of each axes
     lin_pixels = jtu.map(pixel_fn, npixels, offsets, pixel_scales)
