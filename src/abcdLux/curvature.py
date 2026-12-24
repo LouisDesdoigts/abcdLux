@@ -16,7 +16,13 @@ from __future__ import annotations
 
 import jax.numpy as np
 from jax import Array
-from .coords import unpack_coord_spec, unpack_size, unpack_scale, nd_coords
+from .coords import (
+    unpack_coord_spec,
+    unpack_size,
+    unpack_scale,
+    nd_coords,
+    grid_spacing,
+)
 
 __all__ = [
     "r2_coords",
@@ -428,6 +434,6 @@ def curvature_sampling_parameter(
         Nyquist ratio p_curv (>= 1 is safe).
     """
     X = 0.5 * (x[-1] - x[0])
-    dx = x[1] - x[0]
+    dx = grid_spacing(x)
     denom = 2 * np.abs(curv) * X * dx + eps
     return lam / denom

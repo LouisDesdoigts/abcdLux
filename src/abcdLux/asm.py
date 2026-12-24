@@ -46,7 +46,13 @@ from typing import Dict
 import jax.numpy as np
 from jax import Array
 
-from .coords import unpack_coord_spec, pad_to, pad_coords, crop_to
+from .coords import (
+    unpack_coord_spec,
+    pad_to,
+    pad_coords,
+    crop_to,
+    grid_spacing,
+)
 from .mft import mft, mft_kernels
 from .curvature import r2_coords
 
@@ -250,8 +256,8 @@ def asm_kernels(
     else:
         x_fft, y_fft = x_in, y_in
 
-    dx_in = x_fft[1] - x_fft[0]
-    dy_in = y_fft[1] - y_fft[0]
+    dx_in = grid_spacing(x_fft)
+    dy_in = grid_spacing(y_fft)
 
     Nx_fft = x_fft.shape[0]
     Ny_fft = y_fft.shape[0]
@@ -454,10 +460,10 @@ def asm_mft_kernels(
     else:
         x_fft, y_fft = x_in, y_in
 
-    dx_in = x_fft[1] - x_fft[0]
-    dy_in = y_fft[1] - y_fft[0]
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
+    dx_in = grid_spacing(x_fft)
+    dy_in = grid_spacing(y_fft)
+    dx_out = grid_spacing(x_out)
+    dy_out = grid_spacing(y_out)
 
     Nx_in = x_fft.shape[0]
     Ny_in = y_fft.shape[0]
@@ -466,8 +472,8 @@ def asm_mft_kernels(
     fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
     spec_freq = (fx, fy)
 
-    dfx = fx[1] - fx[0]
-    dfy = fy[1] - fy[0]
+    dfx = grid_spacing(fx)
+    dfy = grid_spacing(fy)
 
     r2_freq = r2_coords(spec_freq)
 

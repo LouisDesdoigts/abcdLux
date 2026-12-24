@@ -41,7 +41,7 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from .coords import unpack_coord_spec, pad_coords, pad_to
+from .coords import unpack_coord_spec, pad_coords, pad_to, grid_spacing
 from .curvature import (
     r2_coords,
     apply_curv,
@@ -160,10 +160,10 @@ def lct_kernels(
     post = np.exp(1j * np.pi * d * r2_out / (lam * b))
 
     # Spacings (uniform ascending assumed)
-    dx_in = x_in[1] - x_in[0]
-    dy_in = y_in[1] - y_in[0]
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
+    dx_in = grid_spacing(x_in)
+    dy_in = grid_spacing(y_in)
+    dx_out = grid_spacing(x_out)
+    dy_out = grid_spacing(y_out)
 
     # 1D MFT kernels: frequency-like factor alpha
     alpha = -2.0 * np.pi / (lam * b)
@@ -336,8 +336,8 @@ def lct_fft_output_spec(
         x_fft, y_fft = x_in, y_in
 
     # Get the frequency coordinates corresponding to the FFT grid
-    fx = np.fft.fftshift(np.fft.fftfreq(x_fft.shape[0], d=x_fft[1] - x_fft[0]))
-    fy = np.fft.fftshift(np.fft.fftfreq(y_fft.shape[0], d=y_fft[1] - y_fft[0]))
+    fx = np.fft.fftshift(np.fft.fftfreq(x_fft.shape[0], d=grid_spacing(x_fft)))
+    fy = np.fft.fftshift(np.fft.fftfreq(y_fft.shape[0], d=grid_spacing(y_fft)))
 
     # Output coordinates from the FFT-based LCT kernel
     return (lam * b * fx, lam * b * fy)
@@ -381,8 +381,8 @@ def lct_fft_kernels(
         x_fft, y_fft = x_in, y_in
 
     # Get FFT grid spacings
-    dx_in = x_fft[1] - x_fft[0]
-    dy_in = y_fft[1] - y_fft[0]
+    dx_in = grid_spacing(x_fft)
+    dy_in = grid_spacing(y_fft)
 
     # Get the frequency coordinates corresponding to the FFT grid
     fx = np.fft.fftshift(np.fft.fftfreq(x_fft.shape[0], d=dx_in))
@@ -409,8 +409,8 @@ def lct_fft_kernels(
     pref = 1.0 / (1j * lam * b)
 
     # Pixel-scale ratio for discrete normalisation
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
+    dx_out = grid_spacing(x_out)
+    dy_out = grid_spacing(y_out)
     scale = np.sqrt((dx_out * dy_out) / (dx_in * dy_in))
 
     # Return all the bits
@@ -580,6 +580,8 @@ def lct_2ft_spec_freq(spec_in: Array | tuple, freq_factor: float = 2.0) -> tuple
     Nx_in = x_in.shape[0]
     Ny_in = y_in.shape[0]
 
+    # two samples on purpose: Nfx below is ceil() of an exact integer, so even a
+    # round-off change in the spacing can change the grid size by one
     dx_in = x_in[1] - x_in[0]
     dy_in = y_in[1] - y_in[0]
 
@@ -667,12 +669,12 @@ def lct_2ft_kernels(
     x_out, y_out = unpack_coord_spec(spec_out)
     x_freq, y_freq = unpack_coord_spec(spec_freq)
 
-    dx_in = x_in[1] - x_in[0]
-    dy_in = y_in[1] - y_in[0]
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
-    dx_freq = x_freq[1] - x_freq[0]
-    dy_freq = y_freq[1] - y_freq[0]
+    dx_in = grid_spacing(x_in)
+    dy_in = grid_spacing(y_in)
+    dx_out = grid_spacing(x_out)
+    dy_out = grid_spacing(y_out)
+    dx_freq = grid_spacing(x_freq)
+    dy_freq = grid_spacing(y_freq)
 
     r2_freq = r2_coords(spec_freq)
 
@@ -945,10 +947,10 @@ def lct_2ft_fft_kernels(
     else:
         x_fft, y_fft = x_in, y_in
 
-    dx_in = x_fft[1] - x_fft[0]
-    dy_in = y_fft[1] - y_fft[0]
-    dx_out = x_out[1] - x_out[0]
-    dy_out = y_out[1] - y_out[0]
+    dx_in = grid_spacing(x_fft)
+    dy_in = grid_spacing(y_fft)
+    dx_out = grid_spacing(x_out)
+    dy_out = grid_spacing(y_out)
 
     Nx_in = x_fft.shape[0]
     Ny_in = y_fft.shape[0]
@@ -957,8 +959,8 @@ def lct_2ft_fft_kernels(
     fy = np.fft.fftshift(np.fft.fftfreq(Ny_in, d=dy_in))
     spec_freq = (fx, fy)
 
-    dfx = fx[1] - fx[0]
-    dfy = fy[1] - fy[0]
+    dfx = grid_spacing(fx)
+    dfy = grid_spacing(fy)
 
     r2_freq = r2_coords(spec_freq)
 
@@ -1539,8 +1541,8 @@ def lct_2ft_fft_spec_freq(
     """
     x_in, y_in = unpack_coord_spec(spec_in)
 
-    dx_in = x_in[1] - x_in[0]
-    dy_in = y_in[1] - y_in[0]
+    dx_in = grid_spacing(x_in)
+    dy_in = grid_spacing(y_in)
 
     Nx_in = x_in.shape[0]
     Ny_in = y_in.shape[0]
