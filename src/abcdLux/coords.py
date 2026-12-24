@@ -44,6 +44,7 @@ __all__ = [
     "unpack_size",
     "unpack_scale",
     "unpack_coords",
+    "grid_spacing",
     "unpack_coord_spec",
     "unpack_coord_specs",
     "pad_coords",
@@ -128,6 +129,26 @@ def unpack_coords(coords: Array | tuple) -> tuple[Array, Array]:
 
     x, y = coords
     return x, y
+
+
+def grid_spacing(x: Array) -> Array:
+    """
+    Spacing of a uniform 1D coordinate vector, taken from its whole length.
+
+    The difference of two neighbouring samples loses precision in float32, and
+    that error goes straight into the normalisation of a propagated field.
+
+    Parameters
+    ----------
+    x : Array
+        1D, equally spaced coordinates.
+
+    Returns
+    -------
+    Array
+        The spacing: negative for a descending grid, zero for a single sample.
+    """
+    return (x[-1] - x[0]) / max(x.size - 1, 1)
 
 
 # ---------------------------------------------------------------------
@@ -323,8 +344,8 @@ def pad_coords(
             "Symmetric padding requires even->even or odd->odd."
         )
 
-    dx = x[1] - x[0]
-    dy = y[1] - y[0]
+    dx = grid_spacing(x)
+    dy = grid_spacing(y)
 
     xc = 0.5 * (x[0] + x[-1])
     yc = 0.5 * (y[0] + y[-1])

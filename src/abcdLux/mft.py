@@ -44,7 +44,7 @@ from __future__ import annotations
 import jax.numpy as np
 from jax import Array
 
-from .coords import unpack_coord_spec
+from .coords import unpack_coord_spec, grid_spacing
 
 __all__ = [
     "mft",
@@ -246,8 +246,8 @@ def mft_phase_parameter(
     p_in, p_out : Array
         Nyquist ratios for input and output directions.
     """
-    dx_in = x_in[1] - x_in[0]
-    dx_out = x_out[1] - x_out[0]
+    dx_in = grid_spacing(x_in)
+    dx_out = grid_spacing(x_out)
 
     xmax_in = np.max(np.abs(x_in))
     xmax_out = np.max(np.abs(x_out))
